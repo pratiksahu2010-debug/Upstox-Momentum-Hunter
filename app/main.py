@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from app.config import settings
 from app.universe import load_universe
 from app.candles import CandleBuilder
-from app.engines import evaluate,rank_opportunity
+from app.engines import evaluate,rank_opportunity,diagnose_rejection
 from app.alerts import send_telegram,format_signal
 from app.store import Store
 from app.backfill import backfill_symbol
@@ -221,7 +221,9 @@ async def _evaluate_symbol(symbol,candle_ts):
                 state["active_opportunities"]=sorted(ranking.values(),key=lambda item:item["rank_score"],reverse=True)[:30]
                 signal=evaluate(symbol,frame,settings.min_signal_score,settings.min_relative_volume,
                                 settings.min_rr,settings.max_extension_atr)
-                if signal is None: rejection="NO_SETUP_OR_SIGNAL_FILTERS_NOT_MET"
+                if signal is None:
+                    rejection=diagnose_rejection(symbol,frame,settings.min_signal_score,
+                        settings.min_relative_volume,settings.min_rr,settings.max_extension_atr)
                 else:
                     metrics.update({"quality_score":signal.score,"adx":signal.adx,"rvol":signal.rvol,
                         "atr":signal.atr,"direction":signal.direction,"setup":signal.setup,
@@ -238,7 +240,9 @@ async def _evaluate_symbol(symbol,candle_ts):
                             state["database_connected"]=bool(store.pool); state["database_error"]=None
                         except Exception as db_exc:
                             state["database_connected"]=False; state["database_error"]=str(db_exc)
-                            await store.record_health("database","SIGNAL_PERSISTENCE_FAILED",str(db_exc),"ERROR",symbol)
+                            try:
+                                await store.record_health("database","SIGNAL_PERSISTENCE_FAILED",str(db_exc),"ERROR",symbol)
+                            except Exception: pass
                             inserted=True
                             sent=await send_telegram(message)
                             if sent: state["alerts_sent"]+=1
