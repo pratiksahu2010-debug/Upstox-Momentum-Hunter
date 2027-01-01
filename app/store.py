@@ -87,7 +87,12 @@ class Store:
                 try:
                     snap_opened=datetime.fromisoformat(snapshot["opened_at"])
                     if snap_opened==opened_at:
-                        latest[row["symbol"]]=snapshot
+                        restored=dict(snapshot)
+                        restored["stop"]=float(row["current_stop"])
+                        if row["status"]=="PARTIAL":
+                            restored["target1_booked"]=True
+                            restored["remaining_fraction"]=0.5
+                        latest[row["symbol"]]=restored
                         continue
                 except (KeyError,TypeError,ValueError): pass
             entry=float(row["entry_price"])
