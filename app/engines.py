@@ -34,7 +34,7 @@ def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
     e1=e1a+e1b+e1c+e1d+e1e
     if e1>=25: reasons.append("volatility and momentum expansion")
     # Engine 2: optional sweep/CVD plus mandatory structural close (30 points).
-    prior_low=float(d.low.iloc[-8:-1].min()); prior_high=float(d.high.iloc[-8:-1].max())
+    prior_low=float(d.low.iloc[-8:-2].min()); prior_high=float(d.high.iloc[-8:-2].max())
     sweep=(float(d.low.iloc[-2])<prior_low and x.close>prior_low) if sign>0 else (
         float(d.high.iloc[-2])>prior_high and x.close<prior_high)
     cvd_delta=float(x.cvd-d.cvd.iloc[-5]); cvd_ok=sign*cvd_delta>0
