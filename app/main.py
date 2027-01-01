@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio,json,logging,time,os,socket
-import pandas as pd
+import pandas as pd,copy
 from contextlib import asynccontextmanager
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
@@ -103,12 +103,15 @@ def _handle_message(message):
         gaps_before=builder.gaps[symbol]
         closed_bars=builder.on_tick(symbol,price,volume,ts)
         if builder.gaps[symbol] > gaps_before:
+            asyncio.create_task(store.record_health("candles","INTRADAY_GAP_DETECTED",
+                "Same-session candle gap detected; history refresh scheduled","WARNING",symbol,
+                {"gap_count":builder.gaps[symbol]}))
             asyncio.create_task(_refresh_symbol_history(symbol))
         for minutes,candle in closed_bars:
             asyncio.create_task(_persist_candle(symbol,minutes,candle))
             if minutes==1:
                 for trade,event in trade_manager.on_bar(symbol,candle,builder.frame(symbol,1)):
-                    asyncio.create_task(_send_lifecycle(trade,event))
+                    asyncio.create_task(_send_lifecycle(copy.deepcopy(trade),event))
                 asyncio.create_task(_persist_trade_state())
             elif minutes==5:
                 asyncio.create_task(_evaluate_symbol(symbol,candle.start))
@@ -145,7 +148,8 @@ async def _refresh_symbol_history(symbol):
         builder.seed(symbol,5,rows5)
         builder.seed(symbol,1,rows1)
         log.info('Historical candles refreshed after feed gap: %s',symbol)
-    except Exception:
+    except Exception as exc:
+        await store.record_health("backfill","GAP_RECOVERY_FAILED",str(exc),"ERROR",symbol)
         log.exception('Could not refresh historical candles after gap for %s',symbol)
     finally:
         refreshing_symbols.discard(symbol)
@@ -242,7 +246,7 @@ async def _evaluate_symbol(symbol,candle_ts):
                             rejection="DUPLICATE_SIGNAL_ALREADY_RECORDED"; signal=None
                         else:
                             for old_trade,event in trade_manager.register(signal):
-                                asyncio.create_task(_send_lifecycle(old_trade,event))
+                                asyncio.create_task(_send_lifecycle(copy.deepcopy(old_trade),event))
                             await _persist_trade_state()
                             last_alert[key]=time.time(); state["signals"]+=1
                             if not store.pool:
