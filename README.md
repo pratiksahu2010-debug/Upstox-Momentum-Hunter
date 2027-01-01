@@ -8,7 +8,7 @@ The target repository was empty at the start (GitHub reported repository size 0 
 
 ## Architecture
 
-- `app/universe.py`: downloads the official Upstox complete BOD instrument master (JSON.GZ); resolves logical symbols and validates cash/index underlying keys against active NSE_FO FUT contracts.
+- `app/universe.py`: downloads the official Upstox complete BOD instrument master (JSON.GZ); resolves logical symbols and validates cash/index underlying keys against active NSE_FO FUT contracts. Index spot prices are paired with the matched future for volume/depth context.
 - `app/backfill.py`: uses official Upstox History V3 through the official Python SDK to warm up completed 1-minute and 5-minute bars before the stream is treated as ready, with paced API requests.
 - `MarketDataStreamerV3`: official Upstox Python SDK V3 WebSocket in `full` mode. No Angel One, Dhan or other broker feed.
 - `app/candles.py`: internally aggregates tick updates into 1-minute and 5-minute candles in Asia/Kolkata; ignores duplicate/out-of-order tick timestamps and does not synthesize missing bars.
@@ -28,7 +28,7 @@ CVD is estimated from cumulative volume changes and tick direction; it is not ex
 
 ## Universe
 
-The 100 logical names from the master prompt are a research watchlist, not a guaranteed current F&O list. On startup the application downloads the current Upstox BOD instrument master. A stock is admitted only when both a normal NSE_EQ cash instrument and a non-expired NSE_FO FUT contract exist and the future's `underlying_key` exactly matches the cash `instrument_key`. Indices are resolved independently and also require a matching active future. Missing, renamed, expired or unsupported symbols are reported in /status rather than silently treated as eligible.
+The 100 logical names from the master prompt are a research watchlist, not a guaranteed current F&O list. On startup the application downloads the current Upstox BOD instrument master. A stock is admitted only when both a normal NSE_EQ cash instrument and a non-expired NSE_FO FUT contract exist and the future's `underlying_key` exactly matches the cash `instrument_key`. Index spot prices are subscribed directly and their matching active NSE_FO future is used as the volume/depth participation proxy, because spot indices do not have ordinary traded volume. Missing, renamed, expired or unsupported symbols are reported in /status rather than silently treated as eligible.
 
 The logical list includes `DATAPATN` as in the master prompt. Instrument-master matching is authoritative.
 
