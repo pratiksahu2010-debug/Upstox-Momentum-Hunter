@@ -165,7 +165,7 @@ async def _send_lifecycle(trade,event):
     payload={"symbol":trade.symbol,"direction":trade.direction,"entry":trade.entry,
              "stop":trade.stop,"remaining_fraction":trade.remaining_fraction,
              "status":trade.status,"opened_at":trade.opened_at,
-             "exit_price":getattr(trade,"exit_price",None)}
+             "exit_price":getattr(trade,"exit_price",None),"best_price":trade.best_price}
     text=(f"📊 SIGNAL MANAGEMENT — {event}\nSymbol: {trade.symbol}\nDirection: {trade.direction}\n"
           f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
           f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
@@ -264,7 +264,9 @@ async def _evaluate_symbol(symbol,candle_ts):
         await store.upsert_symbol_status(symbol,last_evaluated_at=now,last_candle_at=candle_ts,
             last_price=metrics.get("close"),last_signal_direction=signal.direction if signal else None,
             last_quality_score=signal.score if signal else metrics.get("quality_score"),
-            last_rejection_reason=None if signal else rejection,feed_status="active",
+            last_rejection_reason=None if signal else rejection,
+            feed_status=("stale" if rejection=="STALE_COMPLETED_CANDLE" else
+                         "spread_veto" if rejection=="SPREAD_ABOVE_LIMIT" else "active"),
             status_payload={"spread_bps":symbol_spread_bps.get(symbol),"metrics":metrics})
     except Exception as exc:
         state["last_error"]=str(exc)
