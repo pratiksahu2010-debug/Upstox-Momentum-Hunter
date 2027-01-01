@@ -93,8 +93,18 @@ class Store:
                     await c.execute("""UPDATE trades SET current_stop=COALESCE($2,current_stop),
                         exit_price=COALESCE($3,exit_price),exit_reason=CASE WHEN $4 THEN $5 ELSE exit_reason END,
                         status=COALESCE($6,status),closed_at=CASE WHEN $4 THEN now() ELSE closed_at END,
+                        realized_r=realized_r + CASE
+                          WHEN $5='TARGET1_PARTIAL_50_BREAKEVEN' THEN
+                            (1-COALESCE($7,0.5)) *
+                            ((CASE WHEN direction='LONG' THEN $3-entry_price ELSE entry_price-$3 END) /
+                             NULLIF(abs(entry_price-original_stop),0))
+                          WHEN $4 THEN COALESCE($7,1) *
+                            ((CASE WHEN direction='LONG' THEN COALESCE($3,current_stop)-entry_price
+                                   ELSE entry_price-COALESCE($3,current_stop) END) /
+                             NULLIF(abs(entry_price-original_stop),0))
+                          ELSE 0 END,
                         updated_at=now() WHERE id=$1""",trade_id,payload.get("stop"),exit_price,
-                        closed,event_type,new_status)
+                        closed,event_type,new_status,payload.get("remaining_fraction"))
                     await c.execute("""INSERT INTO trade_events
                         (trade_id,event_type,reference_price,stop_price,remaining_fraction,payload)
                         VALUES($1,$2,$3,$4,$5,$6::jsonb)""",trade_id,event_type,
@@ -212,7 +222,8 @@ class Store:
         await self.pool.execute("""INSERT INTO daily_stats
           (report_date,signals_total,calls_total,puts_total,evaluations_total,rejected_total,
            accepted_total,avg_quality_score,avg_holding_minutes,closed_trades,stop_exits,
-           target_exits,momentum_exits,report_payload,calculated_at)
+           target_exits,momentum_exits,calls_wins,calls_losses,puts_wins,puts_losses,
+           avg_realized_r,report_payload,calculated_at)
           SELECT $1,
            (SELECT count(*) FROM signals WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
            (SELECT count(*) FROM signals WHERE direction='LONG' AND (created_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
@@ -226,15 +237,33 @@ class Store:
            (SELECT count(*) FROM trades WHERE exit_reason='STOP_INVALIDATED' AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
            (SELECT count(*) FROM trades WHERE exit_reason='TARGET2_REACHED' AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
            (SELECT count(*) FROM trades WHERE exit_reason='MOMENTUM_DETERIORATION_EXIT' AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
-           jsonb_build_object('source','signals+symbol_evaluations+trades','broker_fills',false),now()
+           (SELECT count(*) FROM trades WHERE status='CLOSED' AND direction='LONG' AND realized_r>0 AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM trades WHERE status='CLOSED' AND direction='LONG' AND realized_r<=0 AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM trades WHERE status='CLOSED' AND direction='SHORT' AND realized_r>0 AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM trades WHERE status='CLOSED' AND direction='SHORT' AND realized_r<=0 AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT avg(realized_r) FROM trades WHERE status='CLOSED' AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           jsonb_build_object(
+             'source','signals+symbol_evaluations+trades',
+             'broker_fills',false,
+             'quality_score_buckets',(SELECT COALESCE(jsonb_object_agg(bucket,n), '{}'::jsonb)
+               FROM (SELECT CASE WHEN quality_score<75 THEN '70-74'
+                                 WHEN quality_score<80 THEN '75-79'
+                                 WHEN quality_score<85 THEN '80-84'
+                                 WHEN quality_score<90 THEN '85-89' ELSE '90+' END AS bucket,
+                            count(*) AS n
+                     FROM symbol_evaluations WHERE accepted AND quality_score IS NOT NULL
+                       AND (candle_ts AT TIME ZONE 'Asia/Kolkata')::date=$1 GROUP BY 1) q)),
+           now()
           ON CONFLICT(report_date) DO UPDATE SET signals_total=EXCLUDED.signals_total,
            calls_total=EXCLUDED.calls_total,puts_total=EXCLUDED.puts_total,
            evaluations_total=EXCLUDED.evaluations_total,rejected_total=EXCLUDED.rejected_total,
            accepted_total=EXCLUDED.accepted_total,avg_quality_score=EXCLUDED.avg_quality_score,
            avg_holding_minutes=EXCLUDED.avg_holding_minutes,closed_trades=EXCLUDED.closed_trades,
            stop_exits=EXCLUDED.stop_exits,target_exits=EXCLUDED.target_exits,
-           momentum_exits=EXCLUDED.momentum_exits,report_payload=EXCLUDED.report_payload,
-           calculated_at=now()""",report_date)
+           momentum_exits=EXCLUDED.momentum_exits,calls_wins=EXCLUDED.calls_wins,
+           calls_losses=EXCLUDED.calls_losses,puts_wins=EXCLUDED.puts_wins,
+           puts_losses=EXCLUDED.puts_losses,avg_realized_r=EXCLUDED.avg_realized_r,
+           report_payload=EXCLUDED.report_payload,calculated_at=now()""",report_date)
 
     async def daily_stats(self, limit=30):
         if not self.pool: return []
