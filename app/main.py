@@ -172,17 +172,28 @@ async def _market_loop():
         instruments=instruments[:settings.max_subscriptions]
         state["universe_active"]=len(instruments); state["universe_rejected"]=rejected
         key_to_symbol.update({x["instrument_key"]:x["symbol"] for x in instruments})
-        semaphore=asyncio.Semaphore(8); ready=[]
-        async def warm(item):
+        semaphore=asyncio.Semaphore(8); rate_lock=asyncio.Lock(); next_request=[0.0]; ready=[]
+        async def limited_backfill(key,interval):
             async with semaphore:
-                try:
-                    rows=await backfill_symbol(item["instrument_key"],settings.upstox_access_token)
-                    builder.seed(item["symbol"],5,rows)
-                    if len(builder.frame(item["symbol"],5))>=220: ready.append(item["symbol"])
-                    else: state["backfill_failed"].append(item["symbol"]+": fewer than 220 completed bars")
+                async with rate_lock:
+                    now=asyncio.get_running_loop().time()
+                    delay=max(0.0,next_request[0]-now)
+                    if delay: await asyncio.sleep(delay)
+                    next_request[0]=asyncio.get_running_loop().time()+0.13
+                return await backfill_symbol(key,settings.upstox_access_token,interval)
+        async def warm(item):
+            try:
+                rows5,rows1=await asyncio.gather(
+                    limited_backfill(item["instrument_key"],"5"),
+                    limited_backfill(item["instrument_key"],"1"))
+                builder.seed(item["symbol"],5,rows5)
+                builder.seed(item["symbol"],1,rows1)
+                if len(builder.frame(item["symbol"],5))>=220 and len(builder.frame(item["symbol"],1))>=25:
+                    ready.append(item["symbol"])
+                else: state["backfill_failed"].append(item["symbol"]+": insufficient completed 1m/5m history")
                 except Exception as exc:
-                    state["backfill_failed"].append(item["symbol"]+": "+str(exc))
-                    log.warning("backfill failed %s: %s",item["symbol"],exc)
+                state["backfill_failed"].append(item["symbol"]+": "+str(exc))
+                log.warning("backfill failed %s: %s",item["symbol"],exc)
         if settings.upstox_access_token:
             await asyncio.gather(*(warm(x) for x in instruments))
         state["backfill_ready"]=len(ready)
