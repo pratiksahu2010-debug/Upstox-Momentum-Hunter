@@ -167,9 +167,16 @@ class Store:
                 # Telegram has no idempotency key. A process crash after the API accepted
                 # a message but before the DB commit is therefore an uncertain outcome.
                 # Do not blindly resend it and create a duplicate alert.
-                await c.execute("""UPDATE telegram_outbox SET status='uncertain',
+                uncertain=await c.fetch("""UPDATE telegram_outbox SET status='uncertain',
                   last_error='Worker lease expired while sending; delivery outcome unknown'
-                  WHERE status='sending' AND claimed_at<now()-interval '2 minutes'""")
+                  WHERE status='sending' AND claimed_at<now()-interval '2 minutes'
+                  RETURNING id""")
+                for pending in uncertain:
+                    await c.execute("""INSERT INTO health_events
+                      (severity,component,event_type,message,payload)
+                      VALUES('WARNING','telegram','DELIVERY_OUTCOME_UNCERTAIN',
+                        'Telegram worker lease expired; automatic resend suppressed',
+                        jsonb_build_object('outbox_id',$1))""",pending["id"])
                 row=await c.fetchrow("""SELECT id,message,attempts FROM telegram_outbox
                   WHERE status IN ('pending','retry') AND next_attempt_at<=now()
                   ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1""")
