@@ -126,11 +126,15 @@ async def _evaluate_symbol(symbol,candle_ts):
     frame=builder.frame(symbol,5)
     if frame.empty: return
     try:
+        ranking={}
+        for item in state["active_opportunities"]:
+            try:
+                age=(now-datetime.fromisoformat(item["timestamp"])).total_seconds()
+                if age<=900: ranking[item["symbol"]]=item
+            except (TypeError,ValueError): continue
         ranked=rank_opportunity(symbol,frame)
-        if ranked:
-            ranking={item["symbol"]:item for item in state["active_opportunities"]}
-            ranking[symbol]=ranked
-            state["active_opportunities"]=sorted(ranking.values(),key=lambda item:item["rank_score"],reverse=True)[:30]
+        if ranked: ranking[symbol]=ranked
+        state["active_opportunities"]=sorted(ranking.values(),key=lambda item:item["rank_score"],reverse=True)[:30]
         signal=evaluate(symbol,frame,settings.min_signal_score,settings.min_relative_volume,
                         settings.min_rr,settings.max_extension_atr)
         if not signal: return
