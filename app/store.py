@@ -147,11 +147,12 @@ class Store:
                           ELSE 0 END,
                         updated_at=now() WHERE id=$1""",trade_id,payload.get("stop"),exit_price,
                         closed,event_type,new_status,payload.get("remaining_fraction"))
+                    reference_price=(payload.get("best_price") if event_type=="TRAILING_STOP_UPDATED"
+                        else payload.get("exit_price") or payload.get("best_price") or payload.get("entry"))
                     await c.execute("""INSERT INTO trade_events
                         (trade_id,event_type,reference_price,stop_price,remaining_fraction,payload)
                         VALUES($1,$2,$3,$4,$5,$6::jsonb)""",trade_id,event_type,
-                        payload.get("best_price") or payload.get("exit_price") or payload.get("entry"),payload.get("stop"),
-                        payload.get("remaining_fraction"),json.dumps(payload))
+                        reference_price,payload.get("stop"),payload.get("remaining_fraction"),json.dumps(payload))
                 if message and settings.telegram_bot_token and settings.telegram_chat_id:
                     await c.execute(
                         'INSERT INTO telegram_outbox(event_id,message) VALUES($1,$2)',
