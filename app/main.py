@@ -110,6 +110,7 @@ async def _evaluate_symbol(symbol,candle_ts):
         message=format_signal(signal)
         try:
             inserted=await store.save_signal(signal,message)
+            state["database_connected"]=bool(store.pool); state["database_error"]=None
         except Exception as db_exc:
             state["database_connected"]=False; state["database_error"]=str(db_exc)
             log.exception("Signal persistence failed; continuing signal-only alert path")
