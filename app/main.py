@@ -237,7 +237,7 @@ async def _evaluate_symbol(symbol,candle_ts):
                     else:
                         message=format_signal(signal)
                         try:
-                            inserted=await store.save_signal(signal,message)
+                            inserted=await store.save_signal(signal,message,metrics)
                             state["database_connected"]=bool(store.pool); state["database_error"]=None
                         except Exception as db_exc:
                             state["database_connected"]=False; state["database_error"]=str(db_exc)
