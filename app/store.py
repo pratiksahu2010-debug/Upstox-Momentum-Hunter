@@ -30,6 +30,15 @@ class Store:
                   s.symbol,s.direction,__import__("datetime").datetime.fromisoformat(s.timestamp),
                   s.score,json.dumps(s.json()))
                 if row is None: return False
+                payload=s.json()
+                await c.execute("""INSERT INTO trades
+                  (signal_id,symbol,direction,entry_price,original_stop,current_stop,opened_at,
+                   quality_score,adx,relative_volume,market_regime,entry_metrics)
+                  VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11::jsonb)
+                  ON CONFLICT(signal_id) DO NOTHING""",
+                  row["id"],s.symbol,s.direction,s.entry,s.stop,
+                  __import__("datetime").datetime.fromisoformat(s.timestamp),s.score,s.adx,s.rvol,
+                  payload.get("setup"),json.dumps(payload))
                 if settings.telegram_bot_token and settings.telegram_chat_id:
                     await c.execute("INSERT INTO telegram_outbox(signal_id,message) VALUES($1,$2)",row["id"],message)
         return True
@@ -66,6 +75,27 @@ class Store:
                 row = await c.fetchrow(
                     'INSERT INTO feed_events(event_type,payload) VALUES($1,$2::jsonb) RETURNING id',
                     event_type, json.dumps(payload))
+                trade = await c.fetchrow("""SELECT id FROM trades
+                    WHERE symbol=$1 AND direction=$2 AND status IN ('OPEN','PARTIAL')
+                    ORDER BY opened_at DESC LIMIT 1 FOR UPDATE""",
+                    payload.get("symbol"),payload.get("direction"))
+                if trade:
+                    trade_id=trade["id"]
+                    exit_price=payload.get("exit_price")
+                    closed=event_type in ("STOP_INVALIDATED","TARGET2_REACHED",
+                        "MOMENTUM_DETERIORATION_EXIT","OPPOSITE_SIGNAL_SUPERSEDED")
+                    new_status=("CLOSED" if closed else
+                        "PARTIAL" if event_type=="TARGET1_PARTIAL_50_BREAKEVEN" else None)
+                    await c.execute("""UPDATE trades SET current_stop=COALESCE($2,current_stop),
+                        exit_price=COALESCE($3,exit_price),exit_reason=CASE WHEN $4 THEN $5 ELSE exit_reason END,
+                        status=COALESCE($6,status),closed_at=CASE WHEN $4 THEN now() ELSE closed_at END,
+                        updated_at=now() WHERE id=$1""",trade_id,payload.get("stop"),exit_price,
+                        closed,event_type,new_status)
+                    await c.execute("""INSERT INTO trade_events
+                        (trade_id,event_type,reference_price,stop_price,remaining_fraction,payload)
+                        VALUES($1,$2,$3,$4,$5,$6::jsonb)""",trade_id,event_type,
+                        payload.get("exit_price") or payload.get("entry"),payload.get("stop"),
+                        payload.get("remaining_fraction"),json.dumps(payload))
                 if settings.telegram_bot_token and settings.telegram_chat_id:
                     await c.execute(
                         'INSERT INTO telegram_outbox(event_id,message) VALUES($1,$2)',
@@ -97,5 +127,102 @@ class Store:
             await self.pool.execute("""UPDATE telegram_outbox SET status='retry',attempts=$2,
               next_attempt_at=now()+($3 * interval '1 second'),last_error=$4 WHERE id=$1""",
               item["id"],attempts,delay,str(error)[:1000])
+
+    async def save_evaluation(self, symbol, candle_ts, accepted=False, direction=None,
+                              quality_score=None, rejection_reason=None, metrics=None):
+        if not self.pool: return
+        m=metrics or {}
+        await self.pool.execute("""INSERT INTO symbol_evaluations
+          (symbol,candle_ts,accepted,direction,quality_score,rejection_reason,adx,relative_volume,
+           atr,close_price,vwap,ema9,ema21,macd_hist,market_regime,metrics)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb)
+          ON CONFLICT(symbol,candle_ts) DO UPDATE SET accepted=EXCLUDED.accepted,
+           direction=EXCLUDED.direction,quality_score=EXCLUDED.quality_score,
+           rejection_reason=EXCLUDED.rejection_reason,adx=EXCLUDED.adx,
+           relative_volume=EXCLUDED.relative_volume,atr=EXCLUDED.atr,
+           close_price=EXCLUDED.close_price,vwap=EXCLUDED.vwap,ema9=EXCLUDED.ema9,
+           ema21=EXCLUDED.ema21,macd_hist=EXCLUDED.macd_hist,market_regime=EXCLUDED.market_regime,
+           metrics=EXCLUDED.metrics""",symbol,candle_ts,bool(accepted),direction,quality_score,
+           rejection_reason,m.get("adx"),m.get("rvol"),m.get("atr"),m.get("close"),
+           m.get("vwap"),m.get("ema9"),m.get("ema21"),m.get("macd_hist"),
+           m.get("market_regime"),json.dumps(m,default=str))
+
+    async def upsert_symbol_status(self, symbol, **values):
+        if not self.pool: return
+        payload=values.get("status_payload") or {}
+        await self.pool.execute("""INSERT INTO symbol_status
+          (symbol,instrument_key,active,last_evaluated_at,last_candle_at,last_price,
+           last_signal_direction,last_quality_score,last_rejection_reason,feed_status,status_payload,updated_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,now())
+          ON CONFLICT(symbol) DO UPDATE SET instrument_key=COALESCE(EXCLUDED.instrument_key,symbol_status.instrument_key),
+           active=EXCLUDED.active,last_evaluated_at=EXCLUDED.last_evaluated_at,
+           last_candle_at=EXCLUDED.last_candle_at,last_price=EXCLUDED.last_price,
+           last_signal_direction=EXCLUDED.last_signal_direction,last_quality_score=EXCLUDED.last_quality_score,
+           last_rejection_reason=EXCLUDED.last_rejection_reason,feed_status=EXCLUDED.feed_status,
+           status_payload=EXCLUDED.status_payload,updated_at=now()""",
+          symbol,values.get("instrument_key"),values.get("active",True),
+          values.get("last_evaluated_at"),values.get("last_candle_at"),values.get("last_price"),
+          values.get("last_signal_direction"),values.get("last_quality_score"),
+          values.get("last_rejection_reason"),values.get("feed_status","active"),json.dumps(payload,default=str))
+
+    async def record_health(self, component, event_type, message, severity="INFO", symbol=None, payload=None):
+        if not self.pool: return
+        await self.pool.execute("""INSERT INTO health_events
+          (severity,component,event_type,message,symbol,payload)
+          VALUES($1,$2,$3,$4,$5,$6::jsonb)""",severity,component,event_type,
+          str(message)[:2000],symbol,json.dumps(payload or {},default=str))
+
+    async def start_run(self, instance_id, payload=None):
+        if not self.pool: return None
+        return await self.pool.fetchval("""INSERT INTO bot_runs(instance_id,startup_payload)
+          VALUES($1,$2::jsonb) RETURNING id""",instance_id,json.dumps(payload or {},default=str))
+
+    async def stop_run(self, run_id, reason, payload=None):
+        if not self.pool or run_id is None: return
+        await self.pool.execute("""UPDATE bot_runs SET stopped_at=now(),status='STOPPED',
+          stop_reason=$2,shutdown_payload=$3::jsonb WHERE id=$1 AND stopped_at IS NULL""",
+          run_id,reason,json.dumps(payload or {},default=str))
+
+    async def refresh_daily_stats(self, report_date):
+        if not self.pool: return
+        await self.pool.execute("""INSERT INTO daily_stats
+          (report_date,signals_total,calls_total,puts_total,evaluations_total,rejected_total,
+           accepted_total,avg_quality_score,avg_holding_minutes,closed_trades,stop_exits,
+           target_exits,momentum_exits,report_payload,calculated_at)
+          SELECT $1,
+           (SELECT count(*) FROM signals WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM signals WHERE direction='LONG' AND (created_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM signals WHERE direction='SHORT' AND (created_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM symbol_evaluations WHERE (candle_ts AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM symbol_evaluations WHERE NOT accepted AND (candle_ts AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM symbol_evaluations WHERE accepted AND (candle_ts AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT avg(quality_score) FROM symbol_evaluations WHERE accepted AND (candle_ts AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT avg(extract(epoch FROM (closed_at-opened_at))/60.0) FROM trades WHERE closed_at IS NOT NULL AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM trades WHERE closed_at IS NOT NULL AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM trades WHERE exit_reason='STOP_INVALIDATED' AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM trades WHERE exit_reason='TARGET2_REACHED' AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           (SELECT count(*) FROM trades WHERE exit_reason='MOMENTUM_DETERIORATION_EXIT' AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date=$1),
+           jsonb_build_object('source','signals+symbol_evaluations+trades','broker_fills',false),now()
+          ON CONFLICT(report_date) DO UPDATE SET signals_total=EXCLUDED.signals_total,
+           calls_total=EXCLUDED.calls_total,puts_total=EXCLUDED.puts_total,
+           evaluations_total=EXCLUDED.evaluations_total,rejected_total=EXCLUDED.rejected_total,
+           accepted_total=EXCLUDED.accepted_total,avg_quality_score=EXCLUDED.avg_quality_score,
+           avg_holding_minutes=EXCLUDED.avg_holding_minutes,closed_trades=EXCLUDED.closed_trades,
+           stop_exits=EXCLUDED.stop_exits,target_exits=EXCLUDED.target_exits,
+           momentum_exits=EXCLUDED.momentum_exits,report_payload=EXCLUDED.report_payload,
+           calculated_at=now()""",report_date)
+
+    async def analytics_summary(self):
+        if not self.pool: return {"database_connected":False}
+        rows=await self.pool.fetchrow("""SELECT
+          (SELECT count(*) FROM signals) AS signals,
+          (SELECT count(*) FROM symbol_evaluations) AS evaluations,
+          (SELECT count(*) FROM symbol_evaluations WHERE NOT accepted) AS rejected,
+          (SELECT count(*) FROM trades WHERE status IN ('OPEN','PARTIAL')) AS active_trades,
+          (SELECT count(*) FROM trades WHERE status='CLOSED') AS closed_trades,
+          (SELECT count(*) FROM health_events) AS health_events,
+          (SELECT count(*) FROM telegram_outbox WHERE status IN ('pending','retry','sending')) AS pending_notifications""")
+        return dict(rows) if rows else {}
+
     async def close(self):
         if self.pool: await self.pool.close()
