@@ -59,7 +59,7 @@ def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
     stop=swing if sign*(x.close-swing)>0 and abs(x.close-swing)<=1.8*x.atr else atr_stop
     risk=abs(float(x.close-stop))
     if risk<=0: return None
-    t1=float(x.close+sign*1.5*risk); t2=float(x.close+sign*2.5*risk)
+    t1=float(x.close+sign*1.0*risk); t2=float(x.close+sign*2.5*risk)
     rr=abs(t2-float(x.close))/risk
     if rr<min_rr: return None
     return Decision(symbol,direction,score,"SQUEEZE_RELEASE_BREAKOUT" if squeeze_release else "MOMENTUM_BREAKOUT",
