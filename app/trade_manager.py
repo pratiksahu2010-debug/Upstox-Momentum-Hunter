@@ -1,47 +1,96 @@
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from app.indicators import enrich
 
 @dataclass
 class PaperTrade:
-    symbol:str; direction:str; entry:float; stop:float; target1:float; target2:float
-    risk:float; remaining_fraction:float=1.0; target1_booked:bool=False
-    best_price:float=0.0; status:str="OPEN"
+    symbol: str
+    direction: str
+    entry: float
+    stop: float
+    target1: float
+    target2: float
+    risk: float
+    remaining_fraction: float = 1.0
+    target1_booked: bool = False
+    best_price: float = 0.0
+    status: str = "OPEN"
+    opened_at: str = ""
+
+    def payload(self):
+        return asdict(self)
 
 class TradeManager:
-    """Virtual signal lifecycle only. It never creates broker orders or positions."""
-    def __init__(self): self.active={}
-    def register(self,s):
-        key=(s.symbol,s.direction)
+    """Signal lifecycle simulator only; never creates broker orders or positions."""
+    def __init__(self):
+        self.active = {}
+
+    def register(self, signal):
+        events = []
+        # One directional virtual lifecycle per symbol. Opposite signals explicitly
+        # supersede the prior reference lifecycle instead of running contradictory ones.
+        for key, old in list(self.active.items()):
+            if old.symbol == signal.symbol and old.direction != signal.direction:
+                old.status = "SUPERSEDED"
+                events.append((old, "OPPOSITE_SIGNAL_SUPERSEDED"))
+                del self.active[key]
+        key = (signal.symbol, signal.direction)
         if key not in self.active:
-            self.active[key]=PaperTrade(s.symbol,s.direction,s.entry,s.stop,s.target1,s.target2,
-                abs(s.entry-s.stop),1.0,False,s.entry)
-    def on_bar(self,symbol,candle,frame):
-        events=[]
-        if frame is None or len(frame)<25: return events
-        d=enrich(frame); x=d.iloc[-1]
-        for key,t in list(self.active.items()):
-            if t.symbol!=symbol or t.status!="OPEN": continue
-            long=t.direction=="LONG"; sign=1 if long else -1
-            # Conservative intrabar ordering: if both stop and target touched, assume stop first.
-            stopped=(candle.low<=t.stop) if long else (candle.high>=t.stop)
+            self.active[key] = PaperTrade(
+                signal.symbol, signal.direction, signal.entry, signal.stop,
+                signal.target1, signal.target2, abs(signal.entry-signal.stop),
+                1.0, False, signal.entry, "OPEN", signal.timestamp)
+        return events
+
+    def restore(self, rows):
+        self.active.clear()
+        for row in rows:
+            trade = PaperTrade(**row)
+            if trade.status == "OPEN":
+                self.active[(trade.symbol, trade.direction)] = trade
+
+    def snapshot(self):
+        return [trade.payload() for trade in self.active.values()]
+
+    def on_bar(self, symbol, candle, frame):
+        events = []
+        if frame is None or len(frame) < 25:
+            return events
+        d = enrich(frame)
+        x = d.iloc[-1]
+        if x[["atr", "ema9", "vwap"]].isna().any():
+            return events
+        for key, trade in list(self.active.items()):
+            if trade.symbol != symbol or trade.status != "OPEN":
+                continue
+            long = trade.direction == "LONG"
+            # Conservative ordering: stop before target if both are touched.
+            stopped = candle.low <= trade.stop if long else candle.high >= trade.stop
             if stopped:
-                t.status="STOPPED"; events.append((t,"STOP_INVALIDATED")); del self.active[key]; continue
-            reached=(candle.high>=t.target1) if long else (candle.low<=t.target1)
-            if reached and not t.target1_booked:
-                t.target1_booked=True; t.remaining_fraction=.5
-                t.stop=t.entry
-                events.append((t,"TARGET1_PARTIAL_50_BREAKEVEN"))
-            t.best_price=max(t.best_price,candle.high) if long else min(t.best_price,candle.low)
-            # Trail only after target 1; EMA9/ATR trail is direction-aware and never loosens.
-            if t.target1_booked and x.atr>0:
-                candidate=float(x.ema9-sign*0.8*x.atr)
-                t.stop=max(t.stop,candidate) if long else min(t.stop,candidate)
-            target2=(candle.high>=t.target2) if long else (candle.low<=t.target2)
-            if target2:
-                t.status="TARGET2"; events.append((t,"TARGET2_REACHED")); del self.active[key]; continue
-            trend_failed=(candle.close<x.vwap and candle.close<x.ema9) if long else (
-                candle.close>x.vwap and candle.close>x.ema9)
-            if trend_failed:
-                t.status="MOMENTUM_EXIT"; events.append((t,"MOMENTUM_DETERIORATION_EXIT")); del self.active[key]
+                trade.status = "STOPPED"
+                events.append((trade, "STOP_INVALIDATED"))
+                del self.active[key]
+                continue
+            reached1 = candle.high >= trade.target1 if long else candle.low <= trade.target1
+            if reached1 and not trade.target1_booked:
+                trade.target1_booked = True
+                trade.remaining_fraction = 0.5
+                trade.stop = trade.entry
+                events.append((trade, "TARGET1_PARTIAL_50_BREAKEVEN"))
+            trade.best_price = max(trade.best_price, candle.high) if long else min(trade.best_price, candle.low)
+            if trade.target1_booked and x.atr > 0:
+                candidate = float(x.ema9 - (1 if long else -1) * 0.8 * x.atr)
+                trade.stop = max(trade.stop, candidate) if long else min(trade.stop, candidate)
+            reached2 = candle.high >= trade.target2 if long else candle.low <= trade.target2
+            if reached2:
+                trade.status = "TARGET2"
+                events.append((trade, "TARGET2_REACHED"))
+                del self.active[key]
+                continue
+            failed = (candle.close < x.vwap and candle.close < x.ema9) if long else (
+                candle.close > x.vwap and candle.close > x.ema9)
+            if failed:
+                trade.status = "MOMENTUM_EXIT"
+                events.append((trade, "MOMENTUM_DETERIORATION_EXIT"))
+                del self.active[key]
         return events
