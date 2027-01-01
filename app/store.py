@@ -25,13 +25,15 @@ class Store:
         if not self.pool: return True
         async with self.pool.acquire() as c:
             async with c.transaction():
+                payload=s.json()
+                payload["stop_distance"]=abs(float(s.entry)-float(s.stop))
+                payload["market_regime"]="TRENDING" if s.adx>=20 else "RANGE_OR_WEAK_TREND"
                 row=await c.fetchrow("""INSERT INTO signals(symbol,direction,candle_ts,score,payload)
                   VALUES($1,$2,$3,$4,$5::jsonb)
                   ON CONFLICT(symbol,direction,candle_ts) DO NOTHING RETURNING id""",
                   s.symbol,s.direction,__import__("datetime").datetime.fromisoformat(s.timestamp),
-                  s.score,json.dumps(s.json()))
+                  s.score,json.dumps(payload))
                 if row is None: return False
-                payload=s.json()
                 await c.execute("""INSERT INTO trades
                   (signal_id,symbol,direction,entry_price,original_stop,current_stop,opened_at,
                    quality_score,adx,relative_volume,market_regime,entry_metrics)
