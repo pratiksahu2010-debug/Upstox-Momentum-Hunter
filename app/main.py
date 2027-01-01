@@ -17,7 +17,7 @@ logging.basicConfig(level=settings.log_level.upper(),format="%(asctime)s %(level
 log=logging.getLogger("momentum-hunter"); IST=ZoneInfo("Asia/Kolkata")
 state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None,
  "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
- "backfill_ready":0,"backfill_failed":[],"alerts_sent":0}
+ "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None}
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
 streamer=None; loop=None; key_to_symbol={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
 
@@ -108,9 +108,14 @@ async def _evaluate_symbol(symbol,candle_ts):
         key=(signal.symbol,signal.direction)
         if key in last_alert and time.time()-last_alert[key]<settings.signal_cooldown_minutes*60: return
         message=format_signal(signal)
-        inserted=await store.save_signal(signal,message)
+        try:
+            inserted=await store.save_signal(signal,message)
+        except Exception as db_exc:
+            state["database_connected"]=False; state["database_error"]=str(db_exc)
+            log.exception("Signal persistence failed; continuing signal-only alert path")
+            inserted=True
         if not inserted: return
-        if not store.pool:
+        if not store.pool or not state["database_connected"]:
             sent=await send_telegram(message)
             if sent: state["alerts_sent"]+=1
         trade_manager.register(signal)
@@ -140,7 +145,12 @@ async def _start_stream(instruments):
 
 async def _outbox_loop():
     while True:
-        item=await store.claim_outbox()
+        try:
+            item=await store.claim_outbox()
+        except Exception as exc:
+            state["database_connected"]=False; state["database_error"]=str(exc)
+            log.exception("Telegram outbox database read failed")
+            await asyncio.sleep(5); continue
         if item is None:
             await asyncio.sleep(2); continue
         try:
@@ -179,7 +189,12 @@ async def _market_loop():
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
-    await store.connect()
+    try:
+        await store.connect()
+        state["database_connected"]=bool(store.pool)
+    except Exception as exc:
+        state["database_error"]=str(exc); state["database_connected"]=False
+        log.exception("Database unavailable; market-data processing will continue without persistence")
     task=asyncio.create_task(_market_loop()) if settings.enable_market_stream else None
     outbox_task=asyncio.create_task(_outbox_loop()) if store.pool and settings.telegram_bot_token else None
     if not settings.enable_market_stream: state["last_error"]="Market stream disabled by configuration"
@@ -215,4 +230,5 @@ async def status():
     age=(datetime.now(IST)-datetime.fromisoformat(state["last_tick"])).total_seconds() if state["last_tick"] else None
     return {**state,"feed_age_seconds":age,"feed_stale":age is None or age>settings.stale_feed_seconds,
       "candle_state":builder.snapshot(),"active_signal_lifecycles":len(trade_manager.active),"spread_bps":symbol_spread_bps,
+      "database_connected":state["database_connected"],"database_error":state["database_error"],
       "signal_only":True,"orders_enabled":False}
