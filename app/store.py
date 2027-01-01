@@ -241,7 +241,9 @@ class Store:
           (SELECT count(*) FROM trades WHERE status IN ('OPEN','PARTIAL')) AS active_trades,
           (SELECT count(*) FROM trades WHERE status='CLOSED') AS closed_trades,
           (SELECT count(*) FROM health_events) AS health_events,
-          (SELECT count(*) FROM telegram_outbox WHERE status IN ('pending','retry','sending')) AS pending_notifications""")
+          (SELECT count(*) FROM telegram_outbox WHERE status IN ('pending','retry','sending')) AS pending_notifications,
+          (SELECT count(*) FROM telegram_outbox WHERE status='uncertain') AS uncertain_notifications,
+          (SELECT count(*) FROM telegram_outbox WHERE status='failed') AS failed_notifications""")
         return dict(rows) if rows else {}
 
     async def close(self):
