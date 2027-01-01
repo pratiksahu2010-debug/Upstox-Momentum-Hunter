@@ -218,10 +218,15 @@ class Store:
            last_signal_direction,last_quality_score,last_rejection_reason,feed_status,status_payload,updated_at)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,now())
           ON CONFLICT(symbol) DO UPDATE SET instrument_key=COALESCE(EXCLUDED.instrument_key,symbol_status.instrument_key),
-           active=EXCLUDED.active,last_evaluated_at=EXCLUDED.last_evaluated_at,
-           last_candle_at=EXCLUDED.last_candle_at,last_price=EXCLUDED.last_price,
-           last_signal_direction=COALESCE(EXCLUDED.last_signal_direction,symbol_status.last_signal_direction),last_quality_score=COALESCE(EXCLUDED.last_quality_score,symbol_status.last_quality_score),
-           last_rejection_reason=EXCLUDED.last_rejection_reason,feed_status=EXCLUDED.feed_status,
+           active=EXCLUDED.active,
+           last_evaluated_at=COALESCE(EXCLUDED.last_evaluated_at,symbol_status.last_evaluated_at),
+           last_candle_at=COALESCE(EXCLUDED.last_candle_at,symbol_status.last_candle_at),
+           last_price=COALESCE(EXCLUDED.last_price,symbol_status.last_price),
+           last_signal_direction=COALESCE(EXCLUDED.last_signal_direction,symbol_status.last_signal_direction),
+           last_quality_score=COALESCE(EXCLUDED.last_quality_score,symbol_status.last_quality_score),
+           last_rejection_reason=CASE WHEN EXCLUDED.last_evaluated_at IS NULL
+             THEN symbol_status.last_rejection_reason ELSE EXCLUDED.last_rejection_reason END,
+           feed_status=EXCLUDED.feed_status,
            status_payload=EXCLUDED.status_payload,updated_at=now()""",
           symbol,values.get("instrument_key"),values.get("active",True),
           values.get("last_evaluated_at"),values.get("last_candle_at"),values.get("last_price"),
