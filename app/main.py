@@ -159,7 +159,11 @@ async def _outbox_loop():
             await store.finish_outbox(item,sent,None if sent else "Telegram not configured")
             if sent: state["alerts_sent"]+=1
         except Exception as exc:
-            await store.finish_outbox(item,False,exc)
+            try:
+                await store.finish_outbox(item,False,exc)
+            except Exception as db_exc:
+                state["database_connected"]=False; state["database_error"]=str(db_exc)
+                log.exception("Could not persist Telegram retry state")
             log.warning("Telegram outbox retry scheduled: %s",exc)
 
 async def _market_loop():
