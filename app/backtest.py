@@ -12,6 +12,7 @@ def run_backtest(symbol: str, frame: pd.DataFrame, fee_bps: float = 10,
         raise ValueError("Invalid backtest execution parameters")
     data = enrich(frame)
     trades = []
+    rejected_gap_entries = 0
     i = 220
     while i < len(data) - 1:
         decision = evaluate(symbol, data.iloc[:i+1], min_score=70,
@@ -25,6 +26,7 @@ def run_backtest(symbol: str, frame: pd.DataFrame, fee_bps: float = 10,
         # Reject overnight/news gaps rather than granting an unrealistic fill.
         gap_atr = abs(raw_entry - decision.entry) / max(decision.atr, 1e-12)
         if gap_atr > max_entry_gap_atr:
+            rejected_gap_entries += 1
             i += 1
             continue
         entry = raw_entry * (1 + sign * slippage_bps / 10000)
@@ -98,7 +100,7 @@ def run_backtest(symbol: str, frame: pd.DataFrame, fee_bps: float = 10,
     if not trades:
         return {"trades":[], "count":0, "win_rate":0.0, "profit_factor":0.0,
                 "expectancy_r":0.0, "max_drawdown_r":0.0, "false_breakout_rate":0.0,
-                "average_holding_minutes":0.0, "rejected_gap_entries":0}
+                "average_holding_minutes":0.0, "rejected_gap_entries":rejected_gap_entries}
     t = pd.DataFrame(trades)
     wins = t.loc[t.net_pnl_per_unit > 0, "net_pnl_per_unit"].sum()
     losses = abs(t.loc[t.net_pnl_per_unit < 0, "net_pnl_per_unit"].sum())
@@ -110,7 +112,8 @@ def run_backtest(symbol: str, frame: pd.DataFrame, fee_bps: float = 10,
         "profit_factor":round(float(wins/losses),3) if losses else None,
         "expectancy_r":round(float(t.r_multiple.mean()),4),
         "max_drawdown_r":round(float(dd.min()),4),
-        "false_breakout_rate":round(float(t.exit_reason=="STOP").mean(),4),
+        "false_breakout_rate":round(float((t.exit_reason=="STOP").mean()),4),
+        "rejected_gap_entries":rejected_gap_entries,
         "average_holding_minutes":round(float(t.bars_held.mean()*5),1),
         "average_mfe_r":round(float(t.mfe_r.mean()),3),
         "average_mae_r":round(float(t.mae_r.mean()),3),
