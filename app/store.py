@@ -269,7 +269,8 @@ class Store:
         if not self.pool: return []
         rows=await self.pool.fetch("""SELECT report_date,signals_total,calls_total,puts_total,
           evaluations_total,rejected_total,accepted_total,avg_quality_score,avg_holding_minutes,
-          closed_trades,stop_exits,target_exits,momentum_exits,calculated_at
+          closed_trades,stop_exits,target_exits,momentum_exits,calls_wins,calls_losses,
+          puts_wins,puts_losses,avg_realized_r,report_payload,calculated_at
           FROM daily_stats ORDER BY report_date DESC LIMIT $1""",limit)
         return [dict(row) for row in rows]
 
