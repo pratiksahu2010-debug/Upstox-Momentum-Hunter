@@ -13,7 +13,7 @@ The target repository was empty at the start (GitHub reported repository size 0 
 - `MarketDataStreamerV3`: official Upstox Python SDK V3 WebSocket in `full` mode. No Angel One, Dhan or other broker feed.
 - `app/candles.py`: internally aggregates tick updates into 1-minute and 5-minute candles in Asia/Kolkata; ignores duplicate/out-of-order tick timestamps and does not synthesize missing bars.
 - `app/indicators.py`: EMA 9/21/20/50/200, Bollinger Bands and width percentile, Keltner Channels, MACD, ATR, ADX/DI, RVOL, Donchian and session VWAP.
-- `app/engines.py`: separate 45/30/25 point groups for momentum discovery, entry structure and trend confirmation; requires completed-candle breakout, structure and risk gates.
+- `app/engines.py`: separate 45/30/25 point groups for momentum discovery, entry structure and trend confirmation; requires completed-candle breakout, structure and risk gates. A rolling top-30 opportunity ranking is exposed without dropping lower-ranked symbols from evaluation.
 - `app/trade_manager.py`: virtual signal lifecycle only; 50% reference booking at +1R, breakeven protection and EMA9/ATR trailing, target and deterioration events. It never sends broker orders.
 - `app/backtest.py`: next-bar-open replay with configurable fee/slippage assumptions, MFE/MAE, expectancy/drawdown and LONG/SHORT metrics; includes A-D ablations (momentum only, momentum+entry, momentum+trend, full hybrid).
 - `app/store.py`: async Neon/PostgreSQL persistence for completed live candles, signal records, lifecycle events, idempotent signal keys and a transactional Telegram outbox with crash recovery/retries.
@@ -28,7 +28,7 @@ CVD is estimated from cumulative volume changes and tick direction; it is not ex
 
 ## Universe
 
-The 100 logical names from the master prompt are a research watchlist, not a guaranteed current F&O list. On startup the application downloads the current Upstox BOD instrument master. A stock is admitted only when both a normal NSE_EQ cash instrument and a non-expired NSE_FO FUT contract exist and the future's `underlying_key` exactly matches the cash `instrument_key`. Index spot prices are subscribed directly and their matching active NSE_FO future is used as the volume/depth participation proxy, because spot indices do not have ordinary traded volume. Missing, renamed, expired or unsupported symbols are reported in /status rather than silently treated as eligible.
+All 100 logical names from the master prompt remain in the research watchlist; the rolling top-30 rank is informational and never suppresses scanning of the rest. The names are not a guaranteed current F&O list. On startup the application downloads the current Upstox BOD instrument master. A stock is admitted only when both a normal NSE_EQ cash instrument and a non-expired NSE_FO FUT contract exist and the future's `underlying_key` exactly matches the cash `instrument_key`. Index spot prices are subscribed directly and their matching active NSE_FO future is used as the volume/depth participation proxy, because spot indices do not have ordinary traded volume. Missing, renamed, expired or unsupported symbols are reported in /status rather than silently treated as eligible.
 
 The logical list includes `DATAPATN` as in the master prompt. Instrument-master matching is authoritative.
 
