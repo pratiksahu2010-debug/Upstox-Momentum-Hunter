@@ -69,3 +69,24 @@ def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
       "ESTIMATED_TICK_RULE_CONFIRMED" if cvd_ok else "ESTIMATED_TICK_RULE_UNCONFIRMED",
       "MSS_BOS_CONFIRMED","EXPANDING" if x.range_atr>=1 else "MODERATE",
       str(frame.index[-1]),reasons)
+
+def rank_opportunity(symbol:str,frame:pd.DataFrame)->dict|None:
+    """Lightweight broad-universe ranking; never removes symbols from the scan."""
+    if len(frame)<220: return None
+    d=enrich(frame); x=d.iloc[-1]
+    required=["rvol","atr","range_atr","adx","ema9","ema21","macd_hist","bb_width","bb_width_pct"]
+    if x[required].isna().any() or x.close<=0: return None
+    if x.ema9>x.ema21 and x.macd_hist>0: direction="LONG"
+    elif x.ema9<x.ema21 and x.macd_hist<0: direction="SHORT"
+    else: return None
+    rvol_component=min(1.0,max(0.0,(float(x.rvol)-0.8)/1.7))
+    expansion_component=min(1.0,max(0.0,float(x.range_atr)/2.0))
+    width_component=min(1.0,max(0.0,float(x.bb_width_pct)))
+    trend_component=min(1.0,max(0.0,float(x.adx)/40.0))
+    breakout_distance=(x.close-x.donchian_high) if direction=="LONG" else (x.donchian_low-x.close)
+    proximity_component=1.0 if breakout_distance>=0 else max(0.0,1.0-abs(float(breakout_distance))/float(x.atr))
+    score=round(30*rvol_component+25*expansion_component+15*width_component+
+                20*trend_component+10*proximity_component,1)
+    return {"symbol":symbol,"direction":direction,"rank_score":score,
+            "rvol":round(float(x.rvol),2),"atr_expansion":round(float(x.range_atr),2),
+            "adx":round(float(x.adx),1),"timestamp":str(frame.index[-1])}
