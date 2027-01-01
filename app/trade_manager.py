@@ -33,12 +33,14 @@ class TradeManager:
         for key, old in list(self.active.items()):
             if old.symbol == signal.symbol and old.direction != signal.direction:
                 old.status = "SUPERSEDED"
+                old.exit_price = float(old.stop)
                 events.append((old, "OPPOSITE_SIGNAL_SUPERSEDED"))
                 del self.active[key]
         key = (signal.symbol, signal.direction)
         if key in self.active:
             previous = self.active.pop(key)
             previous.status = "SUPERSEDED"
+            previous.exit_price = float(previous.stop)
             events.append((previous, "SAME_DIRECTION_REPLACED"))
         if key not in self.active:
             self.active[key] = PaperTrade(
