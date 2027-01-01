@@ -12,6 +12,6 @@ BEGIN
   ) THEN
     ALTER TABLE telegram_outbox
       ADD CONSTRAINT telegram_outbox_one_parent
-      CHECK (signal_id IS NOT NULL OR event_id IS NOT NULL);
+      CHECK ((signal_id IS NOT NULL) <> (event_id IS NOT NULL));
   END IF;
 END $$;
