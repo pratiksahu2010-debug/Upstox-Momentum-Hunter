@@ -73,12 +73,32 @@ def test_store_writes_signal_lifecycle_and_daily_reference_stats():
             await store.upsert_symbol_status(symbol, last_signal_direction="LONG",
                 last_quality_score=82.0, feed_status="active")
             await store.record_health("ci", "STORE_TEST", "Neon persistence integration passed")
+            uncertain_id = await store.pool.fetchval("""INSERT INTO telegram_outbox
+                (signal_id,message,status,claimed_at) VALUES($1,'uncertain test','sending',
+                now()-interval '3 minutes') RETURNING id""", row["id"])
+            assert await store.claim_outbox() is None
+            uncertain_status = await store.pool.fetchval(
+                "SELECT status FROM telegram_outbox WHERE id=$1", uncertain_id)
+            assert uncertain_status == "uncertain"
+            event_id = await store.pool.fetchval("""INSERT INTO feed_events(event_type,payload)
+                VALUES('CI_DELIVERY_TEST','{}'::jsonb) RETURNING id""")
+            await store.pool.execute("""INSERT INTO telegram_outbox(event_id,message)
+                VALUES($1,'delivery success test')""", event_id)
+            claimed = await store.claim_outbox()
+            assert claimed is not None
+            await store.finish_outbox(claimed, True)
+            sent_status = await store.pool.fetchval(
+                "SELECT status FROM telegram_outbox WHERE event_id=$1", event_id)
+            assert sent_status == "sent"
             await store.refresh_daily_stats(date(2027, 1, 1))
             stats = (await store.daily_stats(1))[0]
             assert stats["signals_total"] >= 1
             assert stats["calls_wins"] >= 1
             assert stats["avg_realized_r"] is not None
         finally:
+            await store.pool.execute("DELETE FROM telegram_outbox WHERE signal_id IN (SELECT id FROM signals WHERE symbol=$1)", symbol)
+            await store.pool.execute("DELETE FROM telegram_outbox WHERE event_id IN (SELECT id FROM feed_events WHERE event_type='CI_DELIVERY_TEST')")
+            await store.pool.execute("DELETE FROM feed_events WHERE event_type='CI_DELIVERY_TEST'")
             await store.pool.execute("DELETE FROM trade_events WHERE trade_id IN (SELECT id FROM trades WHERE symbol=$1)", symbol)
             await store.pool.execute("DELETE FROM trades WHERE symbol=$1", symbol)
             await store.pool.execute("DELETE FROM signals WHERE symbol=$1", symbol)
