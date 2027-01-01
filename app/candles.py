@@ -1,7 +1,7 @@
 from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 import pandas as pd
 IST=ZoneInfo("Asia/Kolkata")
@@ -31,7 +31,7 @@ class CandleBuilder:
         for row in sorted(rows,key=lambda r:r[0]):
             ts=pd.Timestamp(row[0]).to_pydatetime().astimezone(IST)
             ts=ts.replace(second=0,microsecond=0)
-            if ts in existing: continue
+            if ts in existing or ts+timedelta(minutes=minutes)>datetime.now(IST): continue
             self.history[key].append(Candle(ts,float(row[1]),float(row[2]),float(row[3]),
                 float(row[4]),float(row[5] or 0),0,0.0))
             existing.add(ts)
