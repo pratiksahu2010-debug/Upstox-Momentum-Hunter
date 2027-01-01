@@ -15,7 +15,7 @@ from app.trade_manager import TradeManager
 
 logging.basicConfig(level=settings.log_level.upper(),format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log=logging.getLogger("momentum-hunter"); IST=ZoneInfo("Asia/Kolkata")
-state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None,
+state={"ready":False,"stream_connected":False,"last_tick":None,"last_price_tick":None,"last_error":None,
  "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
  "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None,
  "active_opportunities":[],"readiness_reason":"starting"}
@@ -97,7 +97,7 @@ def _handle_message(message):
         if previous and (ts<previous[0] or signature==previous): continue
         symbol_last_tick[symbol]=signature
         if spread is not None: symbol_spread_bps[symbol]=spread
-        state["last_tick"]=received.isoformat(); state["ticks"]+=1
+        state["last_tick"]=received.isoformat(); state["last_price_tick"]=received.isoformat(); state["ticks"]+=1
         gaps_before=builder.gaps[symbol]
         closed_bars=builder.on_tick(symbol,price,volume,ts)
         if builder.gaps[symbol] > gaps_before:
@@ -349,14 +349,14 @@ async def ping(): return {"ok":True}
 @app.get("/health")
 async def health():
     return {"ok":True,"ready":state["ready"],"stream_connected":state["stream_connected"],
-      "last_tick":state["last_tick"],"ticks":state["ticks"],"signals":state["signals"],
+      "last_tick":state["last_tick"],"last_price_tick":state["last_price_tick"],"ticks":state["ticks"],"signals":state["signals"],
       "universe_active":state["universe_active"],"last_error":state["last_error"]}
 def _market_session_active(now):
     return now.weekday() < 5 and datetime.strptime(settings.market_open,"%H:%M").time() <= now.time() <= datetime.strptime(settings.market_close,"%H:%M").time()
 
 @app.get("/ready")
 async def ready():
-    age=(datetime.now(IST)-datetime.fromisoformat(state["last_tick"])).total_seconds() if state["last_tick"] else None
+    age=(datetime.now(IST)-datetime.fromisoformat(state["last_price_tick"])).total_seconds() if state["last_price_tick"] else None
     feed_ok=(not _market_session_active(datetime.now(IST))) or (age is not None and age <= settings.stale_feed_seconds)
     ok=state["ready"] and (not settings.enable_market_stream or
        (state["universe_active"]>0 and state["backfill_complete"] and state["stream_connected"] and feed_ok))
