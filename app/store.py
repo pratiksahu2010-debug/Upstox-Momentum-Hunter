@@ -63,9 +63,42 @@ class Store:
     async def load_trade_snapshot(self):
         if not self.pool:
             return []
-        rows = await self.pool.fetch("SELECT payload FROM virtual_trades ORDER BY symbol,direction")
-        return [json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"]
-                for row in rows]
+        snapshot_rows=await self.pool.fetch("SELECT payload FROM virtual_trades")
+        snapshots={}
+        for row in snapshot_rows:
+            value=row["payload"]
+            value=json.loads(value) if isinstance(value,str) else value
+            snapshots[(value["symbol"],value["direction"])]=value
+        # The normalized trades ledger is the recovery source of truth. This also
+        # recovers a signal committed just before a process crash interrupted the
+        # separate in-memory TradeManager snapshot write.
+        rows=await self.pool.fetch("""SELECT symbol,direction,entry_price,original_stop,
+            current_stop,opened_at,status,entry_metrics FROM trades
+            WHERE status IN ('OPEN','PARTIAL') ORDER BY opened_at""")
+        latest={}
+        for row in rows:
+            metrics=row["entry_metrics"]
+            metrics=json.loads(metrics) if isinstance(metrics,str) else metrics
+            key=(row["symbol"],row["direction"])
+            opened_at=row["opened_at"]
+            snapshot=snapshots.get(key)
+            if snapshot:
+                try:
+                    snap_opened=datetime.fromisoformat(snapshot["opened_at"])
+                    if snap_opened==opened_at:
+                        latest[row["symbol"]]=snapshot
+                        continue
+                except (KeyError,TypeError,ValueError): pass
+            entry=float(row["entry_price"])
+            risk=abs(entry-float(row["original_stop"]))
+            target1=float(metrics.get("target1",entry+risk if row["direction"]=="LONG" else entry-risk))
+            target2=float(metrics.get("target2",entry+2.5*risk if row["direction"]=="LONG" else entry-2.5*risk))
+            latest[row["symbol"]]={"symbol":row["symbol"],"direction":row["direction"],
+                "entry":entry,"stop":float(row["current_stop"]),"target1":target1,"target2":target2,
+                "risk":risk,"remaining_fraction":0.5 if row["status"]=="PARTIAL" else 1.0,
+                "target1_booked":row["status"]=="PARTIAL","best_price":entry,
+                "status":"OPEN","opened_at":opened_at.isoformat(),"exit_price":None}
+        return list(latest.values())
 
     async def save_lifecycle_event(self, event_type, payload, message):
         if not self.pool:
