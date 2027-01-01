@@ -42,8 +42,8 @@ async def load_universe(limit:int=100)->tuple[list[dict],dict]:
         if symbol in INDEX_ALIASES:
             row=indices.get(INDEX_ALIASES[symbol]); future=futures.get(symbol)
             if row and future and future.get("underlying_key")==row.get("instrument_key"):
-                selected.append({"symbol":symbol,"instrument_key":row["instrument_key"],"kind":"INDEX",
-                                 "fo_future_key":future.get("instrument_key")})
+                selected.append({"symbol":symbol,"instrument_key":row["instrument_key"],"volume_key":future["instrument_key"],
+                                 "kind":"INDEX","fo_future_key":future.get("instrument_key")})
             else: rejected[symbol]="index or active NSE_FO FUT mapping not present in current master"
             continue
         future=futures.get(symbol); cash=equities.get(symbol)
