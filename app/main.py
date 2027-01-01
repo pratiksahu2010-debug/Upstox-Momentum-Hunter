@@ -369,7 +369,7 @@ async def ready():
             "last_error":state["last_error"]}
 @app.get("/status")
 async def status():
-    age=(datetime.now(IST)-datetime.fromisoformat(state["last_tick"])).total_seconds() if state["last_tick"] else None
+    age=(datetime.now(IST)-datetime.fromisoformat(state["last_price_tick"])).total_seconds() if state["last_price_tick"] else None
     return {**state,"feed_age_seconds":age,"feed_stale":age is None or age>settings.stale_feed_seconds,
       "candle_state":builder.snapshot(),"active_signal_lifecycles":len(trade_manager.active),
       "history_refreshing":sorted(refreshing_symbols),"spread_bps":symbol_spread_bps,
