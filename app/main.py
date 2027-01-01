@@ -159,9 +159,9 @@ async def _send_lifecycle(trade,event):
     payload={"symbol":trade.symbol,"direction":trade.direction,"entry":trade.entry,
              "stop":trade.stop,"remaining_fraction":trade.remaining_fraction,
              "status":trade.status,"opened_at":trade.opened_at}
-    text=(f"📊 SIGNAL MANAGEMENT — {event}\\nSymbol: {trade.symbol}\\nDirection: {trade.direction}\\n"
-          f"Reference entry: {trade.entry:.2f}\\nUpdated stop: {trade.stop:.2f}\\n"
-          f"Remaining reference fraction: {trade.remaining_fraction:.0%}\\nSignal-only: no broker action taken.")
+    text=(f"📊 SIGNAL MANAGEMENT — {event}\nSymbol: {trade.symbol}\nDirection: {trade.direction}\n"
+          f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
+          f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
     await _persist_trade_state()
     try:
         queued=await store.save_lifecycle_event(event,payload,text)
