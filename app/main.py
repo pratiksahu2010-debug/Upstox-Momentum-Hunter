@@ -146,18 +146,26 @@ async def _persist_trade_state():
         log.exception("Virtual trade snapshot persistence failed")
 
 async def _send_lifecycle(trade,event):
+    payload={"symbol":trade.symbol,"direction":trade.direction,"entry":trade.entry,
+             "stop":trade.stop,"remaining_fraction":trade.remaining_fraction,
+             "status":trade.status,"opened_at":trade.opened_at}
+    text=(f"📊 SIGNAL MANAGEMENT — {event}\\nSymbol: {trade.symbol}\\nDirection: {trade.direction}\\n"
+          f"Reference entry: {trade.entry:.2f}\\nUpdated stop: {trade.stop:.2f}\\n"
+          f"Remaining reference fraction: {trade.remaining_fraction:.0%}\\nSignal-only: no broker action taken.")
+    await _persist_trade_state()
     try:
-        await store.save_event(event,{"symbol":trade.symbol,"direction":trade.direction,
-          "entry":trade.entry,"stop":trade.stop,"remaining_fraction":trade.remaining_fraction})
+        queued=await store.save_lifecycle_event(event,payload,text)
+        if not queued:
+            sent=await send_telegram(text)
+            if sent: state["alerts_sent"]+=1
     except Exception as exc:
         state["database_connected"]=False; state["database_error"]=str(exc)
-        log.exception("Lifecycle event persistence failed")
-    await _persist_trade_state()
-    text=(f"📊 SIGNAL MANAGEMENT — {event}\nSymbol: {trade.symbol}\nDirection: {trade.direction}\n"
-          f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
-          f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
-    try: await send_telegram(text)
-    except Exception: log.exception("trade lifecycle alert failed")
+        log.exception("Lifecycle outbox persistence failed; attempting direct alert")
+        try:
+            sent=await send_telegram(text)
+            if sent: state["alerts_sent"]+=1
+        except Exception:
+            log.exception("trade lifecycle alert failed")
 
 async def _evaluate_symbol(symbol,candle_ts):
     now=datetime.now(IST)
