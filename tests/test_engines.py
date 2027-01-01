@@ -2,7 +2,7 @@ import pandas as pd
 from app.candles import CandleBuilder
 from app.indicators import enrich
 from app.engines import evaluate
-from app.backtest import run_backtest
+from app.backtest import run_backtest,run_ablation_suite
 
 def test_candle_builder_closes_one_minute():
     from datetime import datetime
@@ -35,3 +35,5 @@ def test_backtest_returns_metrics_shape():
                     "volume":1000.,"delta_volume":0.},index=idx)
     result=run_backtest("ABC",d)
     assert "count" in result and "expectancy_r" in result
+    suite=run_ablation_suite("ABC",d)
+    assert set(suite)=={"A_momentum_only","B_momentum_plus_entry","C_momentum_plus_trend","D_full_hybrid"}
