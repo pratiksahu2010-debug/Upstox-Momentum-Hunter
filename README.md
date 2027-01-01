@@ -1,5 +1,87 @@
 # Upstox Momentum Hunter
 
-Fresh implementation of the NSE F&O underlying momentum signal system. Signal-only: this application has no order placement, modification, cancellation, or position execution code.
+Signal-only NSE F&O underlying momentum scanner, built from scratch for Python 3.11, FastAPI, Upstox Market Data Feed V3, Neon PostgreSQL, Telegram and Render.
 
-See the full deployment, data, risk, and validation guide below. The initial repository was empty; no pre-existing implementation was available to audit or preserve.
+## Repository audit
+
+The target repository was empty at the start (GitHub reported repository size 0 and no branches). There was no existing source code, authentication, WebSocket, database, candle, Telegram or deployment configuration to preserve. This is a clean initial implementation rather than a refactor.
+
+## Architecture
+
+- `app/universe.py`: downloads the official Upstox complete BOD instrument master (JSON.GZ); resolves logical symbols and validates cash/index underlying keys against active NSE_FO FUT contracts.
+- `app/backfill.py`: uses official Upstox History V3 through the official Python SDK to warm up completed 5-minute bars before the stream is treated as ready.
+- `MarketDataStreamerV3`: official Upstox Python SDK V3 WebSocket in `full` mode. No Angel One, Dhan or other broker feed.
+- `app/candles.py`: internally aggregates tick updates into 1-minute and 5-minute candles in Asia/Kolkata; ignores duplicate/out-of-order tick timestamps and does not synthesize missing bars.
+- `app/indicators.py`: EMA 9/21/20/50/200, Bollinger Bands and width percentile, Keltner Channels, MACD, ATR, ADX/DI, RVOL, Donchian and session VWAP.
+- `app/engines.py`: separate 45/30/25 point groups for momentum discovery, entry structure and trend confirmation; requires completed-candle breakout, structure and risk gates.
+- `app/trade_manager.py`: virtual signal lifecycle only; 50% reference booking at +1R, breakeven protection and EMA9/ATR trailing, target and deterioration events. It never sends broker orders.
+- `app/backtest.py`: next-bar-open replay with configurable fee/slippage assumptions and core expectancy/drawdown metrics.
+- `app/store.py`: async Neon/PostgreSQL persistence, idempotent signal keys and transactional Telegram outbox with retries.
+- `app/alerts.py`: detailed Telegram signal and management alerts with TradingView link and explicit estimated-CVD disclosure.
+- `app/main.py`: FastAPI lifecycle, one stream manager, /ping, /health, /ready and /status.
+
+## Safety
+
+There are no order placement, modification, cancellation or execution calls. This project is permanently signal-only. Entry, stop and target prices are analytical reference levels, not broker orders. No profitability claim is made.
+
+CVD is estimated from cumulative volume changes and tick direction; it is not exchange-reported aggressor-side flow. Liquidity sweep is optional, not a mandatory gate. Completed-candle structure and hard risk/data gates remain mandatory.
+
+## Universe
+
+The 100 logical names from the master prompt are a research watchlist, not a guaranteed current F&O list. On startup the application downloads the current Upstox BOD instrument master. A stock is admitted only when both a normal NSE_EQ cash instrument and a non-expired NSE_FO FUT contract exist and the future's `underlying_key` exactly matches the cash `instrument_key`. Indices are resolved independently and also require a matching active future. Missing, renamed, expired or unsupported symbols are reported in /status rather than silently treated as eligible.
+
+The logical list includes `DATAPATN` as in the master prompt. Instrument-master matching is authoritative.
+
+## Install
+
+```bash
+python -m venv .venv
+# Windows: .venv\\Scripts\\activate
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn app.main:app --reload
+```
+
+Set `UPSTOX_ACCESS_TOKEN`. Upstox Analytics Token is read-only and supports market data where enabled. Standard OAuth access tokens expire at 3:30 AM the following day and need daily renewal. Never commit tokens, API secrets or Telegram credentials.
+
+## Render
+
+- Blueprint: `render.yaml`
+- Build: `pip install -r requirements.txt`
+- Start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- Health check: `/ready`
+- Keepalive: `/ping`
+- Diagnostics: `/health`, `/status`
+
+Use an always-on paid web service for continuous streaming. A free Render service may sleep and cannot provide uninterrupted market data. Add Neon `DATABASE_URL`, Upstox token, Telegram bot token and chat ID as Render environment variables.
+
+## Readiness and recovery
+
+Startup resolves instruments, fetches up to one month of completed 5-minute history for each symbol (Upstox limit for minute intervals), seeds indicators, then opens the live feed. /ready remains false until at least one symbol has 220 warm-up bars and the stream reports connected. Per-symbol backfill failures are exposed in /status. No fake candles are created across feed gaps. After process restart, history is reloaded before readiness.
+
+## Configuration
+
+See `.env.example`. Important initial research defaults: min score 70, RVOL 1.5, RR 1.5, max extension 1.25 ATR, cooldown 30 minutes. They are starting parameters, not proven optima.
+
+## Tests and research
+
+```bash
+pip install -r requirements.txt pytest
+pytest -q
+```
+
+GitHub Actions runs the test suite on pushes and pull requests. The included backtest uses next-bar-open entries and cost assumptions; it does not establish profitability. Run it on verified historical data, with identical periods and instruments for all engine ablations, then perform walk-forward and out-of-sample validation. Include brokerage, taxes, slippage, market impact and survivorship/eligibility effects.
+
+## Remaining production gates
+
+This repository is a substantial first implementation, but it is not honestly possible to certify live production readiness from source inspection alone. Before relying on it, verify a live Upstox V3 message against the SDK callback normalizer, validate 1-minute/5-minute candle boundaries during a market session, test reconnect and stale-feed scenarios, confirm Telegram delivery/retry in Neon, and run historical/out-of-sample performance validation. The signal lifecycle is in-memory and resets on process restart; persist open virtual lifecycle state before using it for long-running audit-grade tracking. The stream's 5-level depth is available in full mode, but spread gating should be verified against actual SDK payload fields before enabling a hard spread veto.
+
+## Official references
+
+- Upstox Python SDK: https://github.com/upstox/upstox-python
+- Market Data Feed V3: https://upstox.com/developer/api-documentation/v3/get-market-data-feed/
+- Instrument master: https://upstox.com/developer/api-documentation/instruments/
+- Historical Candle V3: https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/
+- Authentication: https://upstox.com/developer/api-documentation/authentication/
+- Rate limits: https://upstox.com/developer/api-documentation/rate-limiting/
