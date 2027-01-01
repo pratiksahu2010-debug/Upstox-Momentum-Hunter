@@ -95,10 +95,10 @@ class Store:
                         status=COALESCE($6,status),closed_at=CASE WHEN $4 THEN now() ELSE closed_at END,
                         realized_r=realized_r + CASE
                           WHEN $5='TARGET1_PARTIAL_50_BREAKEVEN' THEN
-                            (1-COALESCE($7,0.5)) *
+                            (1-COALESCE($7::double precision,0.5::double precision)) *
                             ((CASE WHEN direction='LONG' THEN $3-entry_price ELSE entry_price-$3 END) /
                              NULLIF(abs(entry_price-original_stop),0))
-                          WHEN $4 THEN COALESCE($7,1) *
+                          WHEN $4 THEN COALESCE($7::double precision,1.0::double precision) *
                             ((CASE WHEN direction='LONG' THEN COALESCE($3,current_stop)-entry_price
                                    ELSE entry_price-COALESCE($3,current_stop) END) /
                              NULLIF(abs(entry_price-original_stop),0))
