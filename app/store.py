@@ -58,6 +58,19 @@ class Store:
         return [json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"]
                 for row in rows]
 
+    async def save_lifecycle_event(self, event_type, payload, message):
+        if not self.pool:
+            return False
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                row = await c.fetchrow(
+                    'INSERT INTO feed_events(event_type,payload) VALUES($1,$2::jsonb) RETURNING id',
+                    event_type, json.dumps(payload))
+                if settings.telegram_bot_token and settings.telegram_chat_id:
+                    await c.execute(
+                        'INSERT INTO telegram_outbox(event_id,message) VALUES($1,$2)',
+                        row['id'], message)
+        return True
     async def save_event(self,event_type,payload):
         if not self.pool: return
         await self.pool.execute("INSERT INTO feed_events(event_type,payload) VALUES($1,$2::jsonb)",
