@@ -12,7 +12,7 @@ class Decision:
     def json(self): return asdict(self)
 
 def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
-             max_extension=1.25)->Decision|None:
+             max_extension=1.25,engines=("momentum","entry","trend"))->Decision|None:
     if len(frame)<220: return None
     d=enrich(frame); x=d.iloc[-1]; p=d.iloc[-2]
     required=["atr","rvol","ema9","ema21","macd_hist","macd_accel","adx","vwap",
@@ -48,8 +48,11 @@ def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
     e3+=(7 if (x.close>x.vwap if sign>0 else x.close<x.vwap) else 0)
     e3+=(7 if x.adx>=20 and (x.di_plus>x.di_minus if sign>0 else x.di_minus>x.di_plus) else 3 if x.adx>=16 else 0)
     e3+=(4 if (x.close>d.close.iloc[-4] if sign>0 else x.close<d.close.iloc[-4]) else 0)
-    score=round(e1+e2+e3,1)
-    if score<min_score or x.rvol<min_rvol or not structure_ok: return None
+    components={"momentum":(e1,45),"entry":(e2,30),"trend":(e3,25)}
+    active=[components[name] for name in engines]
+    if not active: raise ValueError("At least one engine must be enabled")
+    score=round(sum(points for points,_ in active)/sum(weight for _,weight in active)*100,1)
+    if score<min_score or x.rvol<min_rvol or ("entry" in engines and not structure_ok): return None
     if abs(float(x.close-x.ema9))/float(x.atr)>max_extension: return None
     swing=float(d.low.iloc[-4:].min()) if sign>0 else float(d.high.iloc[-4:].max())
     atr_stop=float(x.close-sign*1.2*x.atr)
