@@ -45,3 +45,24 @@ def test_reference_performance_migration_is_explicitly_non_broker_pnl():
     sql = Path("migrations/008_reference_performance_metrics.sql").read_text(encoding="utf-8")
     assert "realized_r" in sql
     assert "calls_wins" in sql and "puts_wins" in sql
+
+def test_partial_and_final_exit_events_keep_distinct_reference_prices():
+    from types import SimpleNamespace
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.candles import Candle
+
+    idx = pd.date_range("2026-01-01 09:15", periods=30, freq="1min", tz="Asia/Kolkata")
+    close = pd.Series([100 + i * 0.01 for i in range(30)], index=idx)
+    frame = pd.DataFrame({"open": close, "high": close + 0.2, "low": close - 0.2,
+                          "close": close, "volume": 1000.0, "delta_volume": 0.0}, index=idx)
+    manager = TradeManager()
+    signal = SimpleNamespace(symbol="ABC", direction="LONG", entry=100, stop=98,
+        target1=102, target2=105, timestamp="2026-01-01T09:20:00+05:30")
+    manager.register(signal)
+    candle = Candle(datetime(2026, 1, 1, 9, 45, tzinfo=ZoneInfo("Asia/Kolkata")),
+                    100, 106, 99, 104, 100, 5, 0)
+    events = manager.on_bar("ABC", candle, frame)
+    by_name = {name: trade for trade, name in events}
+    assert by_name["TARGET1_PARTIAL_50_BREAKEVEN"].exit_price == 102
+    assert by_name["TARGET2_REACHED"].exit_price == 105
