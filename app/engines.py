@@ -112,3 +112,53 @@ def rank_opportunity(symbol:str,frame:pd.DataFrame)->dict|None:
     return {"symbol":symbol,"direction":direction,"rank_score":score,
             "rvol":round(float(x.rvol),2),"atr_expansion":round(float(x.range_atr),2),
             "adx":round(float(x.adx),1),"timestamp":str(frame.index[-1])}
+
+
+def diagnose_rejection(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
+                       max_extension=1.25)->str:
+    """Return the first actionable gate that prevented an accepted signal."""
+    if frame is None or len(frame)<220: return "INSUFFICIENT_INDICATOR_WARMUP"
+    if not _valid_market_frame(frame): return "INVALID_OR_GAPPED_MARKET_DATA"
+    d=enrich(frame); x=d.iloc[-1]; p=d.iloc[-2]
+    required=["atr","rvol","ema9","ema21","macd_hist","macd_accel","adx","vwap",
+              "donchian_high","donchian_low","range_atr","close_location","bb_width"]
+    if x[required].isna().any() or p[["bb_width","squeeze"]].isna().any():
+        return "INDICATOR_WARMUP_OR_MISSING_VALUE"
+    if x.close<=0 or x.atr<=0 or x.volume<=0: return "INVALID_PRICE_OR_VOLUME"
+    direction="LONG" if x.close>x.donchian_high and x.ema9>x.ema21 and x.macd_hist>0 else (
+        "SHORT" if x.close<x.donchian_low and x.ema9<x.ema21 and x.macd_hist<0 else "")
+    if not direction: return "NO_DIRECTIONAL_DONCHIAN_BREAKOUT"
+    sign=1 if direction=="LONG" else -1
+    squeeze_release=bool(p.squeeze or x.squeeze or x.bb_width_pct<.25)
+    e1a=10 if squeeze_release and x.bb_width>p.bb_width else 5 if x.bb_width>p.bb_width else 0
+    e1b=10 if sign*x.macd_accel>0 and sign*x.macd_hist>0 else 5 if sign*x.macd_hist>0 else 0
+    e1c=min(10,max(0,10*(float(x.rvol)-1)/max(min_rvol-1,.1)))
+    breakout_distance=(x.close-x.donchian_high) if sign>0 else (x.donchian_low-x.close)
+    e1d=10 if breakout_distance>=0 and x.range_atr>=1 else 5 if x.range_atr>=.8 else 0
+    e1e=5 if (x.close_location>=.7 if sign>0 else x.close_location<=.3) else 0
+    prior_low=float(d.low.iloc[-8:-2].min()); prior_high=float(d.high.iloc[-8:-2].max())
+    sweep=(float(d.low.iloc[-2])<prior_low and x.close>prior_low) if sign>0 else (
+        float(d.high.iloc[-2])>prior_high and x.close<prior_high)
+    cvd_ok=sign*float(x.cvd-d.cvd.iloc[-5])>0
+    structure_ok=(x.close>p.high and x.close>x.ema9) if sign>0 else (x.close<p.low and x.close<x.ema9)
+    displacement=x.range_atr>=1 and (x.close_location>=.65 if sign>0 else x.close_location<=.35)
+    e2=(8 if sweep else 0)+(7 if cvd_ok else 0)+(10 if structure_ok else 0)+(5 if displacement else 0)
+    e3=(7 if (x.ema9>x.ema21 if sign>0 else x.ema9<x.ema21) else 0)
+    e3+=(7 if (x.close>x.vwap if sign>0 else x.close<x.vwap) else 0)
+    e3+=(7 if x.adx>=20 and (x.di_plus>x.di_minus if sign>0 else x.di_minus>x.di_plus) else 3 if x.adx>=16 else 0)
+    e3+=(4 if (x.close>d.close.iloc[-4] if sign>0 else x.close<d.close.iloc[-4]) else 0)
+    score=round((e1a+e1b+e1c+e1d+e1e+e2+e3),1)
+    if score<min_score: return "QUALITY_SCORE_BELOW_MINIMUM"
+    if x.rvol<min_rvol: return "RELATIVE_VOLUME_BELOW_MINIMUM"
+    if not structure_ok: return "STRUCTURE_CONFIRMATION_MISSING"
+    if abs(float(x.close-x.ema9))/float(x.atr)>max_extension: return "ENTRY_OVEREXTENDED_FROM_EMA9"
+    swing=float(d.low.iloc[-4:].min()) if sign>0 else float(d.high.iloc[-4:].max())
+    atr_stop=float(x.close-sign*1.2*x.atr)
+    swing_distance=abs(float(x.close-swing))
+    stop=swing if sign*(x.close-swing)>0 and .5*x.atr<=swing_distance<=1.8*x.atr else atr_stop
+    risk=abs(float(x.close-stop))
+    if risk<=0: return "INVALID_STOP_DISTANCE"
+    if abs(float(x.close+sign*2.5*risk-float(x.close)))/risk<min_rr:
+        return "RISK_REWARD_BELOW_MINIMUM"
+    return "UNCLASSIFIED_SIGNAL_REJECTION"
+
