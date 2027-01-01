@@ -18,7 +18,7 @@ log=logging.getLogger("momentum-hunter"); IST=ZoneInfo("Asia/Kolkata")
 state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None,
  "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
  "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None,
- "active_opportunities":[]}
+ "active_opportunities":[],"readiness_reason":"starting"}
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
 streamer=None; loop=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
 symbol_cumulative_volume={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
@@ -101,8 +101,16 @@ def _handle_message(message):
             if minutes==1:
                 for trade,event in trade_manager.on_bar(symbol,candle,builder.frame(symbol,1)):
                     asyncio.create_task(_send_lifecycle(trade,event))
+                asyncio.create_task(_persist_trade_state())
             elif minutes==5:
                 asyncio.create_task(_evaluate_symbol(symbol,candle.start))
+
+async def _persist_trade_state():
+    try:
+        await store.save_trade_snapshot(trade_manager.snapshot())
+    except Exception as exc:
+        state["database_connected"]=False; state["database_error"]=str(exc)
+        log.exception("Virtual trade snapshot persistence failed")
 
 async def _send_lifecycle(trade,event):
     try:
@@ -111,6 +119,7 @@ async def _send_lifecycle(trade,event):
     except Exception as exc:
         state["database_connected"]=False; state["database_error"]=str(exc)
         log.exception("Lifecycle event persistence failed")
+    await _persist_trade_state()
     text=(f"📊 SIGNAL MANAGEMENT — {event}\nSymbol: {trade.symbol}\nDirection: {trade.direction}\n"
           f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
           f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
@@ -152,7 +161,9 @@ async def _evaluate_symbol(symbol,candle_ts):
         if not store.pool or not state["database_connected"]:
             sent=await send_telegram(message)
             if sent: state["alerts_sent"]+=1
-        trade_manager.register(signal)
+        for old_trade, event in trade_manager.register(signal):
+            asyncio.create_task(_send_lifecycle(old_trade,event))
+        await _persist_trade_state()
         last_alert[key]=time.time(); state["signals"]+=1
         log.info("signal %s %s score=%.1f",signal.symbol,signal.direction,signal.score)
     except Exception: log.exception("signal evaluation failed for %s",symbol)
@@ -260,7 +271,12 @@ async def lifespan(app:FastAPI):
         state["database_error"]=str(exc); state["database_connected"]=False
         log.exception("Database unavailable; market-data processing will continue without persistence")
     task=asyncio.create_task(_market_loop()) if settings.enable_market_stream else None
-    outbox_task=asyncio.create_task(_outbox_loop()) if store.pool and settings.telegram_bot_token else None
+    try:
+        trade_manager.restore(await store.load_trade_snapshot())
+    except Exception as exc:
+        state["database_error"]=str(exc)
+        log.exception("Could not restore virtual trade lifecycle state")
+    outbox_task=asyncio.create_task(_outbox_loop()) if store.pool and settings.telegram_bot_token and settings.telegram_chat_id else None
     if not settings.enable_market_stream: state["last_error"]="Market stream disabled by configuration"
     state["ready"]=True
     yield
@@ -283,12 +299,22 @@ async def health():
     return {"ok":True,"ready":state["ready"],"stream_connected":state["stream_connected"],
       "last_tick":state["last_tick"],"ticks":state["ticks"],"signals":state["signals"],
       "universe_active":state["universe_active"],"last_error":state["last_error"]}
+def _market_session_active(now):
+    return now.weekday() < 5 and datetime.strptime(settings.market_open,"%H:%M").time() <= now.time() <= datetime.strptime(settings.market_close,"%H:%M").time()
+
 @app.get("/ready")
 async def ready():
+    age=(datetime.now(IST)-datetime.fromisoformat(state["last_tick"])).total_seconds() if state["last_tick"] else None
+    feed_ok=(not _market_session_active(datetime.now(IST))) or (age is not None and age <= settings.stale_feed_seconds)
     ok=state["ready"] and (not settings.enable_market_stream or
-       (state["universe_active"]>0 and state["backfill_complete"] and state["stream_connected"]))
-    return {"ready":ok,"stream_connected":state["stream_connected"],"backfill_complete":state["backfill_complete"],
-            "backfill_ready":state["backfill_ready"],"last_error":state["last_error"]}
+       (state["universe_active"]>0 and state["backfill_complete"] and state["stream_connected"] and feed_ok))
+    reason=("ready" if ok else "market feed stale or not yet observed" if not feed_ok else
+            "stream, universe or historical warm-up incomplete")
+    state["readiness_reason"]=reason
+    return {"ready":ok,"reason":reason,"feed_age_seconds":age,
+            "stream_connected":state["stream_connected"],"backfill_complete":state["backfill_complete"],
+            "backfill_ready":state["backfill_ready"],"universe_active":state["universe_active"],
+            "last_error":state["last_error"]}
 @app.get("/status")
 async def status():
     age=(datetime.now(IST)-datetime.fromisoformat(state["last_tick"])).total_seconds() if state["last_tick"] else None
