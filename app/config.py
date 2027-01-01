@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     min_rr: float = 1.5
     max_extension_atr: float = 1.25
     min_relative_volume: float = 1.5
+    max_spread_bps: float = 30.0
     market_open: str = "09:20"
     market_close: str = "15:20"
     enable_market_stream: bool = True
