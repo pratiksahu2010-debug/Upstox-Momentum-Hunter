@@ -25,6 +25,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS feed_events(
               id BIGSERIAL PRIMARY KEY,event_type TEXT NOT NULL,payload JSONB NOT NULL,
               created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+            CREATE TABLE IF NOT EXISTS candles(
+              id BIGSERIAL PRIMARY KEY,symbol TEXT NOT NULL,timeframe SMALLINT NOT NULL,
+              candle_ts TIMESTAMPTZ NOT NULL,open DOUBLE PRECISION NOT NULL,high DOUBLE PRECISION NOT NULL,
+              low DOUBLE PRECISION NOT NULL,close DOUBLE PRECISION NOT NULL,volume DOUBLE PRECISION NOT NULL,
+              delta_volume DOUBLE PRECISION NOT NULL,tick_count INTEGER NOT NULL,
+              UNIQUE(symbol,timeframe,candle_ts));
+            CREATE INDEX IF NOT EXISTS ix_candles_symbol_time ON candles(symbol,timeframe,candle_ts DESC);
             """)
     async def save_signal(self,s,message):
         if not self.pool: return True
@@ -38,6 +45,17 @@ class Store:
                 if row is None: return False
                 await c.execute("INSERT INTO telegram_outbox(signal_id,message) VALUES($1,$2)",row["id"],message)
         return True
+    async def save_candle(self,symbol,timeframe,candle):
+        if not self.pool: return
+        await self.pool.execute("""INSERT INTO candles(symbol,timeframe,candle_ts,open,high,low,close,
+          volume,delta_volume,tick_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+          ON CONFLICT(symbol,timeframe,candle_ts) DO NOTHING""",
+          symbol,timeframe,candle.start,candle.open,candle.high,candle.low,candle.close,
+          candle.volume,candle.delta_volume,candle.ticks)
+    async def save_event(self,event_type,payload):
+        if not self.pool: return
+        await self.pool.execute("INSERT INTO feed_events(event_type,payload) VALUES($1,$2::jsonb)",
+                                event_type,json.dumps(payload))
     async def claim_outbox(self):
         if not self.pool: return None
         async with self.pool.acquire() as c:
