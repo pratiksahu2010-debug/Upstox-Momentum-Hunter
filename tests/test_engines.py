@@ -39,3 +39,45 @@ def test_backtest_returns_metrics_shape():
     assert "count" in result and "expectancy_r" in result
     suite=run_ablation_suite("ABC",d)
     assert set(suite)=={"A_momentum_only","B_momentum_plus_entry","C_momentum_plus_trend","D_full_hybrid"}
+
+
+def test_candle_builder_drops_same_session_gap_without_publishing_partial_bar():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    b=CandleBuilder(); z=ZoneInfo("Asia/Kolkata")
+    b.on_tick("GAP",100,100,datetime(2026,1,1,9,15,tzinfo=z))
+    closed=b.on_tick("GAP",103,130,datetime(2026,1,1,9,17,tzinfo=z))
+    assert not any(minutes==1 for minutes,_ in closed)
+    assert b.frame("GAP",1).empty
+    assert b.gaps["GAP"] >= 1
+
+def test_cumulative_volume_reset_does_not_create_negative_volume():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    b=CandleBuilder(); z=ZoneInfo("Asia/Kolkata")
+    b.on_tick("RESET",100,1000,datetime(2026,1,1,9,15,tzinfo=z))
+    b.on_tick("RESET",101,20,datetime(2026,1,1,9,15,10,tzinfo=z))
+    assert b.current[("RESET",1)].volume == 0
+    assert b.current[("RESET",1)].delta_volume == 0
+
+def test_trade_manager_supersedes_opposite_direction_and_restores():
+    from types import SimpleNamespace
+    from app.trade_manager import TradeManager
+    manager=TradeManager()
+    long=SimpleNamespace(symbol="ABC",direction="LONG",entry=100,stop=98,
+        target1=102,target2=105,timestamp="2026-01-01T09:20:00+05:30")
+    short=SimpleNamespace(symbol="ABC",direction="SHORT",entry=99,stop=101,
+        target1=97,target2=94,timestamp="2026-01-01T09:25:00+05:30")
+    assert manager.register(long) == []
+    events=manager.register(short)
+    assert len(events)==1 and events[0][1]=="OPPOSITE_SIGNAL_SUPERSEDED"
+    assert list(manager.active)==[("ABC","SHORT")]
+    snapshot=manager.snapshot()
+    restored=TradeManager(); restored.restore(snapshot)
+    assert list(restored.active)==[("ABC","SHORT")]
+    assert restored.active[("ABC","SHORT")].entry==99
+
+def test_backtest_default_holding_period_matches_intraday_window():
+    import inspect
+    from app.backtest import run_backtest
+    assert inspect.signature(run_backtest).parameters["max_hold_bars"].default == 12
