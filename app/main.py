@@ -103,10 +103,12 @@ async def _evaluate_symbol(symbol,candle_ts):
         if not signal: return
         key=(signal.symbol,signal.direction)
         if key in last_alert and time.time()-last_alert[key]<settings.signal_cooldown_minutes*60: return
-        inserted=await store.save_signal(signal)
+        message=format_signal(signal)
+        inserted=await store.save_signal(signal,message)
         if not inserted: return
-        sent=await send_telegram(format_signal(signal))
-        if sent: state["alerts_sent"]+=1
+        if not store.pool:
+            sent=await send_telegram(message)
+            if sent: state["alerts_sent"]+=1
         trade_manager.register(signal)
         last_alert[key]=time.time(); state["signals"]+=1
         log.info("signal %s %s score=%.1f",signal.symbol,signal.direction,signal.score)
@@ -131,6 +133,19 @@ async def _start_stream(instruments):
     except Exception as exc:
         state["last_error"]=str(exc); state["stream_connected"]=False
         log.exception("Upstox stream stopped")
+
+async def _outbox_loop():
+    while True:
+        item=await store.claim_outbox()
+        if item is None:
+            await asyncio.sleep(2); continue
+        try:
+            sent=await send_telegram(item["message"])
+            await store.finish_outbox(item,sent,None if sent else "Telegram not configured")
+            if sent: state["alerts_sent"]+=1
+        except Exception as exc:
+            await store.finish_outbox(item,False,exc)
+            log.warning("Telegram outbox retry scheduled: %s",exc)
 
 async def _market_loop():
     try:
@@ -162,6 +177,7 @@ async def _market_loop():
 async def lifespan(app:FastAPI):
     await store.connect()
     task=asyncio.create_task(_market_loop()) if settings.enable_market_stream else None
+    outbox_task=asyncio.create_task(_outbox_loop()) if store.pool and settings.telegram_bot_token else None
     if not settings.enable_market_stream: state["last_error"]="Market stream disabled by configuration"
     state["ready"]=True
     yield
@@ -169,10 +185,11 @@ async def lifespan(app:FastAPI):
     if streamer:
         try: streamer.disconnect()
         except Exception: pass
-    if task:
-        task.cancel()
-        try: await task
-        except asyncio.CancelledError: pass
+    for background in (task,outbox_task):
+        if background:
+            background.cancel()
+            try: await background
+            except asyncio.CancelledError: pass
     await store.close()
 
 app=FastAPI(title="Upstox Momentum Hunter",version="1.2.0",lifespan=lifespan)
