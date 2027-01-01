@@ -18,25 +18,31 @@ def run_backtest(symbol:str,frame:pd.DataFrame,fee_bps:float=10,slippage_bps:flo
             i+=1; continue
         target1=entry+sign*1.0*risk; target2=entry+sign*2.5*risk
         exit_price=None; reason="DATA_END"; exit_i=min(len(data)-1,i+max_hold_bars)
-        mfe=0.0; mae=0.0; target1_i=None
+        mfe=0.0; mae=0.0; target1_i=None; partial_booked=False
         for j in range(i+1,exit_i+1):
             bar=data.iloc[j]
             favourable=sign*((bar.high-entry) if sign>0 else (bar.low-entry))
             adverse=-sign*((bar.low-entry) if sign>0 else (bar.high-entry))
             mfe=max(mfe,float(favourable)); mae=max(mae,float(adverse))
-            stop_hit=(bar.low<=stop) if sign>0 else (bar.high>=stop)
+            active_stop=entry if partial_booked else stop
+            stop_hit=(bar.low<=active_stop) if sign>0 else (bar.high>=active_stop)
             target_hit=(bar.high>=target2) if sign>0 else (bar.low<=target2)
             if stop_hit:
-                exit_price=stop; reason="STOP"; exit_i=j; break
+                exit_price=active_stop; reason="BREAKEVEN_STOP" if partial_booked else "STOP"; exit_i=j; break
             if target1_i is None and ((bar.high>=target1) if sign>0 else (bar.low<=target1)):
-                target1_i=j
+                target1_i=j; partial_booked=True
             if target_hit:
                 exit_price=target2; reason="TARGET2"; exit_i=j; break
             if j>i+2 and ((bar.close<bar.ema9) if sign>0 else (bar.close>bar.ema9)):
                 exit_price=float(bar.close); reason="TREND_INVALIDATION"; exit_i=j; break
         if exit_price is None: exit_price=float(data.iloc[exit_i].close)
         exit_price*=1-sign*slippage_bps/10000
-        gross=sign*(exit_price-entry); costs=(entry+exit_price)*(fee_bps/10000)
+        if partial_booked:
+            partial_exit=target1*(1-sign*slippage_bps/10000)
+            gross=.5*sign*(partial_exit-entry)+.5*sign*(exit_price-entry)
+            costs=(entry+.5*partial_exit+.5*exit_price)*(fee_bps/10000)
+        else:
+            gross=sign*(exit_price-entry); costs=(entry+exit_price)*(fee_bps/10000)
         net=gross-costs
         trades.append({"direction":decision.direction,"entry":entry,"exit":exit_price,
           "net_pnl_per_unit":net,"r_multiple":net/risk,"bars_held":exit_i-i,
