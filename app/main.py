@@ -11,14 +11,15 @@ from app.engines import evaluate
 from app.alerts import send_telegram,format_signal
 from app.store import Store
 from app.backfill import backfill_symbol
+from app.trade_manager import TradeManager
 
 logging.basicConfig(level=settings.log_level.upper(),format="%(asctime)s %(levelname)s %(name)s %(message)s")
-log=logging.getLogger("momentum-hunter")
-IST=ZoneInfo("Asia/Kolkata")
+log=logging.getLogger("momentum-hunter"); IST=ZoneInfo("Asia/Kolkata")
 state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None,
-       "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False}
-builder=CandleBuilder(); store=Store(); streamer=None; loop=None
-key_to_symbol={}; symbol_last_tick={}; last_alert={}
+ "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
+ "backfill_ready":0,"backfill_failed":[],"alerts_sent":0}
+builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
+streamer=None; loop=None; key_to_symbol={}; symbol_last_tick={}; last_alert={}
 
 def _walk(obj):
     if isinstance(obj,dict):
@@ -28,38 +29,38 @@ def _walk(obj):
         for value in obj: yield from _walk(value)
 
 def _extract_tick(message):
-    """Extract per-instrument feeds from the SDK V3 decoded message."""
+    """Normalize Upstox SDK V3 feed dictionaries. CVD uses estimated tick-rule data only."""
     if isinstance(message,str):
         try: message=json.loads(message)
         except ValueError: return []
     if not isinstance(message,dict): return []
-    feeds=message.get("feeds",{})
-    out=[]
+    out=[]; feeds=message.get("feeds",{})
     if isinstance(feeds,dict):
         for instrument_key,payload in feeds.items():
-            ltpc=None; volume=None; tick_ts=None
+            ltpc=None; volume=None; bid=None; ask=None
             for node in _walk(payload):
                 if not isinstance(node,dict): continue
                 if isinstance(node.get("ltpc"),dict): ltpc=node["ltpc"]
                 if volume is None and node.get("vtt") is not None: volume=node["vtt"]
+                if node.get("bidP") is not None and node.get("askP") is not None:
+                    bid=node["bidP"]; ask=node["askP"]
             if ltpc and ltpc.get("ltp") is not None:
-                tick_ts=ltpc.get("ltt")
                 out.append((instrument_key,float(ltpc["ltp"]),
-                            float(volume) if volume is not None else None,tick_ts))
-    # Fallback for SDK releases emitting a flattened per-instrument event.
+                  float(volume) if volume is not None else None,ltpc.get("ltt"),
+                  float(bid) if bid else None,float(ask) if ask else None))
     if not out:
         for node in _walk(message):
-            key=node.get("instrument_key") or node.get("instrumentKey")
-            ltpc=node.get("ltpc")
+            key=node.get("instrument_key") or node.get("instrumentKey"); ltpc=node.get("ltpc")
             if key and isinstance(ltpc,dict) and ltpc.get("ltp") is not None:
-                out.append((key,float(ltpc["ltp"]),float(node.get("vtt",0)) or None,ltpc.get("ltt")))
+                out.append((key,float(ltpc["ltp"]),float(node.get("vtt",0)) or None,
+                            ltpc.get("ltt"),None,None))
     return list({x[0]:x for x in out}.values())
 
 def _tick_datetime(value,received):
     try:
         if value is not None:
             n=int(value)
-            return datetime.fromtimestamp(n/1000,IST) if n>10**11 else datetime.fromtimestamp(n,IST)
+            return datetime.fromtimestamp(n/1000 if n>10**11 else n,IST)
     except (ValueError,TypeError,OverflowError): pass
     return received
 
@@ -68,21 +69,31 @@ def _on_message(message):
 
 def _handle_message(message):
     received=datetime.now(IST)
-    for key,price,volume,tick_ts in _extract_tick(message):
+    for key,price,volume,tick_ts,bid,ask in _extract_tick(message):
         symbol=key_to_symbol.get(key)
         if not symbol: continue
         ts=_tick_datetime(tick_ts,received)
-        # Ignore late/duplicate packets; do not rewrite already completed candles.
         previous=symbol_last_tick.get(symbol)
         if previous and ts<=previous: continue
         symbol_last_tick[symbol]=ts
         state["last_tick"]=received.isoformat(); state["ticks"]+=1
         for minutes,candle in builder.on_tick(symbol,price,volume,ts):
-            if minutes==5: asyncio.create_task(_evaluate_symbol(symbol,candle.start))
+            if minutes==1:
+                for trade,event in trade_manager.on_bar(symbol,candle,builder.frame(symbol,1)):
+                    asyncio.create_task(_send_lifecycle(trade,event))
+            elif minutes==5:
+                asyncio.create_task(_evaluate_symbol(symbol,candle.start))
+
+async def _send_lifecycle(trade,event):
+    text=(f"📊 SIGNAL MANAGEMENT — {event}\nSymbol: {trade.symbol}\nDirection: {trade.direction}\n"
+          f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
+          f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
+    try: await send_telegram(text)
+    except Exception: log.exception("trade lifecycle alert failed")
 
 async def _evaluate_symbol(symbol,candle_ts):
     now=datetime.now(IST)
-    # Closed bar must have arrived recently; stale/outage bars cannot create fresh alerts.
+    if now.time()<datetime.strptime(settings.market_open,"%H:%M").time() or now.time()>datetime.strptime(settings.market_close,"%H:%M").time(): return
     if (now-(candle_ts+timedelta(minutes=5))).total_seconds()>settings.stale_feed_seconds*3: return
     frame=builder.frame(symbol,5)
     if frame.empty: return
@@ -94,7 +105,9 @@ async def _evaluate_symbol(symbol,candle_ts):
         if key in last_alert and time.time()-last_alert[key]<settings.signal_cooldown_minutes*60: return
         inserted=await store.save_signal(signal)
         if not inserted: return
-        await send_telegram(format_signal(signal))
+        sent=await send_telegram(format_signal(signal))
+        if sent: state["alerts_sent"]+=1
+        trade_manager.register(signal)
         last_alert[key]=time.time(); state["signals"]+=1
         log.info("signal %s %s score=%.1f",signal.symbol,signal.direction,signal.score)
     except Exception: log.exception("signal evaluation failed for %s",symbol)
@@ -125,17 +138,22 @@ async def _market_loop():
         instruments=instruments[:settings.max_subscriptions]
         state["universe_active"]=len(instruments); state["universe_rejected"]=rejected
         key_to_symbol.update({x["instrument_key"]:x["symbol"] for x in instruments})
-        # Warm up the 5-minute indicator history before opening the live stream.
-        semaphore=asyncio.Semaphore(8)
+        semaphore=asyncio.Semaphore(8); ready=[]
         async def warm(item):
             async with semaphore:
                 try:
                     rows=await backfill_symbol(item["instrument_key"],settings.upstox_access_token)
                     builder.seed(item["symbol"],5,rows)
-                except Exception as exc: log.warning("backfill failed %s: %s",item["symbol"],exc)
+                    if len(builder.frame(item["symbol"],5))>=220: ready.append(item["symbol"])
+                    else: state["backfill_failed"].append(item["symbol"]+": fewer than 220 completed bars")
+                except Exception as exc:
+                    state["backfill_failed"].append(item["symbol"]+": "+str(exc))
+                    log.warning("backfill failed %s: %s",item["symbol"],exc)
         if settings.upstox_access_token:
             await asyncio.gather(*(warm(x) for x in instruments))
-            state["backfill_complete"]=True
+        state["backfill_ready"]=len(ready)
+        state["backfill_complete"]=bool(ready)
+        if not ready: state["last_error"]="No symbols completed the 220-bar historical warm-up; feed held not-ready"
         await _start_stream([x["instrument_key"] for x in instruments])
     except Exception as exc:
         state["last_error"]=str(exc); log.exception("Market-data initialization failed")
@@ -157,7 +175,7 @@ async def lifespan(app:FastAPI):
         except asyncio.CancelledError: pass
     await store.close()
 
-app=FastAPI(title="Upstox Momentum Hunter",version="1.1.0",lifespan=lifespan)
+app=FastAPI(title="Upstox Momentum Hunter",version="1.2.0",lifespan=lifespan)
 @app.get("/ping")
 async def ping(): return {"ok":True}
 @app.get("/health")
@@ -170,9 +188,10 @@ async def ready():
     ok=state["ready"] and (not settings.enable_market_stream or
        (state["universe_active"]>0 and state["backfill_complete"] and state["stream_connected"]))
     return {"ready":ok,"stream_connected":state["stream_connected"],"backfill_complete":state["backfill_complete"],
-            "last_error":state["last_error"]}
+            "backfill_ready":state["backfill_ready"],"last_error":state["last_error"]}
 @app.get("/status")
 async def status():
     age=(datetime.now(IST)-datetime.fromisoformat(state["last_tick"])).total_seconds() if state["last_tick"] else None
     return {**state,"feed_age_seconds":age,"feed_stale":age is None or age>settings.stale_feed_seconds,
-      "candle_state":builder.snapshot(),"signal_only":True,"orders_enabled":False}
+      "candle_state":builder.snapshot(),"active_signal_lifecycles":len(trade_manager.active),
+      "signal_only":True,"orders_enabled":False}
