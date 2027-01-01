@@ -20,7 +20,7 @@ log=logging.getLogger("momentum-hunter"); IST=ZoneInfo("Asia/Kolkata")
 state={"ready":False,"stream_connected":False,"last_tick":None,"last_price_tick":None,"last_error":None,
  "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
  "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None,
- "active_opportunities":[],"readiness_reason":"starting"}
+ "active_opportunities":[],"readiness_reason":"starting","feed_stale":False}
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
 streamer=None; loop=None; run_id=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
 symbol_cumulative_volume={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
@@ -468,6 +468,14 @@ def _market_session_active(now):
 async def ready():
     age=(datetime.now(IST)-datetime.fromisoformat(state["last_price_tick"])).total_seconds() if state["last_price_tick"] else None
     feed_ok=(not _market_session_active(datetime.now(IST))) or (age is not None and age <= settings.stale_feed_seconds)
+    stale_now=not feed_ok
+    if stale_now != state["feed_stale"]:
+        state["feed_stale"]=stale_now
+        try:
+            await store.record_health("market_feed","STALE_FEED" if stale_now else "FEED_RECOVERED",
+                "Price feed exceeded freshness threshold" if stale_now else "Price feed freshness recovered",
+                "ERROR" if stale_now else "INFO",payload={"feed_age_seconds":age})
+        except Exception: log.exception("Could not persist feed freshness transition")
     ok=state["ready"] and (not settings.enable_market_stream or
        (state["universe_active"]>0 and state["backfill_complete"] and state["stream_connected"] and feed_ok))
     reason=("ready" if ok else "market feed stale or not yet observed" if not feed_ok else
@@ -485,7 +493,7 @@ async def analytics():
 @app.get("/status")
 async def status():
     age=(datetime.now(IST)-datetime.fromisoformat(state["last_price_tick"])).total_seconds() if state["last_price_tick"] else None
-    return {**state,"feed_age_seconds":age,"feed_stale":age is None or age>settings.stale_feed_seconds,
+    return {**state,"feed_age_seconds":age,"feed_stale":_market_session_active(datetime.now(IST)) and (age is None or age>settings.stale_feed_seconds),
       "candle_state":builder.snapshot(),"active_signal_lifecycles":len(trade_manager.active),
       "history_refreshing":sorted(refreshing_symbols),"spread_bps":symbol_spread_bps,
       "database_connected":state["database_connected"],"database_error":state["database_error"],
