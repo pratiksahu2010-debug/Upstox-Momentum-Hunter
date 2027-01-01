@@ -21,13 +21,14 @@ class Store:
                 async with conn.transaction():
                     await conn.execute(path.read_text(encoding='utf-8'))
                     await conn.execute('INSERT INTO schema_migrations(version) VALUES($1)', path.name)
-    async def save_signal(self,s,message):
+    async def save_signal(self,s,message,entry_metrics=None):
         if not self.pool: return True
         async with self.pool.acquire() as c:
             async with c.transaction():
                 payload=s.json()
                 payload["stop_distance"]=abs(float(s.entry)-float(s.stop))
                 payload["market_regime"]="TRENDING" if s.adx>=20 else "RANGE_OR_WEAK_TREND"
+                payload["entry_candle_metrics"]=entry_metrics or {}
                 row=await c.fetchrow("""INSERT INTO signals(symbol,direction,candle_ts,score,payload)
                   VALUES($1,$2,$3,$4,$5::jsonb)
                   ON CONFLICT(symbol,direction,candle_ts) DO NOTHING RETURNING id""",
