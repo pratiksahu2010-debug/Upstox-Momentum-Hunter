@@ -19,7 +19,8 @@ class Store:
               id BIGSERIAL PRIMARY KEY,signal_id BIGINT NOT NULL UNIQUE REFERENCES signals(id),
               message TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',
               attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-              last_error TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),sent_at TIMESTAMPTZ);
+              claimed_at TIMESTAMPTZ,last_error TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),sent_at TIMESTAMPTZ);
+            ALTER TABLE telegram_outbox ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
             CREATE INDEX IF NOT EXISTS ix_outbox_pending ON telegram_outbox(status,next_attempt_at);
             CREATE TABLE IF NOT EXISTS feed_events(
               id BIGSERIAL PRIMARY KEY,event_type TEXT NOT NULL,payload JSONB NOT NULL,
@@ -42,10 +43,11 @@ class Store:
         async with self.pool.acquire() as c:
             async with c.transaction():
                 row=await c.fetchrow("""SELECT id,message,attempts FROM telegram_outbox
-                  WHERE status IN ('pending','retry') AND next_attempt_at<=now()
+                  WHERE (status IN ('pending','retry') AND next_attempt_at<=now())
+                     OR (status='sending' AND claimed_at<now()-interval '2 minutes')
                   ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1""")
                 if not row: return None
-                await c.execute("UPDATE telegram_outbox SET status='sending' WHERE id=$1",row["id"])
+                await c.execute("UPDATE telegram_outbox SET status='sending',claimed_at=now() WHERE id=$1",row["id"])
                 return dict(row)
     async def finish_outbox(self,item,success,error=None):
         if not self.pool: return
