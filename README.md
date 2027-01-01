@@ -9,14 +9,14 @@ The target repository was empty at the start (GitHub reported repository size 0 
 ## Architecture
 
 - `app/universe.py`: downloads the official Upstox complete BOD instrument master (JSON.GZ); resolves logical symbols and validates cash/index underlying keys against active NSE_FO FUT contracts.
-- `app/backfill.py`: uses official Upstox History V3 through the official Python SDK to warm up completed 5-minute bars before the stream is treated as ready.
+- `app/backfill.py`: uses official Upstox History V3 through the official Python SDK to warm up completed 1-minute and 5-minute bars before the stream is treated as ready, with paced API requests.
 - `MarketDataStreamerV3`: official Upstox Python SDK V3 WebSocket in `full` mode. No Angel One, Dhan or other broker feed.
 - `app/candles.py`: internally aggregates tick updates into 1-minute and 5-minute candles in Asia/Kolkata; ignores duplicate/out-of-order tick timestamps and does not synthesize missing bars.
 - `app/indicators.py`: EMA 9/21/20/50/200, Bollinger Bands and width percentile, Keltner Channels, MACD, ATR, ADX/DI, RVOL, Donchian and session VWAP.
 - `app/engines.py`: separate 45/30/25 point groups for momentum discovery, entry structure and trend confirmation; requires completed-candle breakout, structure and risk gates.
 - `app/trade_manager.py`: virtual signal lifecycle only; 50% reference booking at +1R, breakeven protection and EMA9/ATR trailing, target and deterioration events. It never sends broker orders.
 - `app/backtest.py`: next-bar-open replay with configurable fee/slippage assumptions, MFE/MAE, expectancy/drawdown and LONG/SHORT metrics; includes A-D ablations (momentum only, momentum+entry, momentum+trend, full hybrid).
-- `app/store.py`: async Neon/PostgreSQL persistence, idempotent signal keys and transactional Telegram outbox with retries.
+- `app/store.py`: async Neon/PostgreSQL persistence for completed live candles, signal records, lifecycle events, idempotent signal keys and a transactional Telegram outbox with crash recovery/retries.
 - `app/alerts.py`: detailed Telegram signal and management alerts with TradingView link and explicit estimated-CVD disclosure.
 - `app/main.py`: FastAPI lifecycle, one stream manager, /ping, /health, /ready and /status.
 
@@ -58,7 +58,7 @@ Use an always-on paid web service for continuous streaming. A free Render servic
 
 ## Readiness and recovery
 
-Startup resolves instruments, fetches up to one month of completed 5-minute history for each symbol (Upstox limit for minute intervals), seeds indicators, then opens the live feed. /ready remains false until at least one symbol has 220 warm-up bars and the stream reports connected. Per-symbol backfill failures are exposed in /status. No fake candles are created across feed gaps. After process restart, history is reloaded before readiness.
+Startup resolves instruments, fetches up to one month of completed 1-minute and 5-minute history for each symbol (Upstox limit for minute intervals), seeds indicators and the virtual trade manager, then opens the live feed. /ready remains false until at least one symbol has 220 warm-up bars and the stream reports connected. Per-symbol backfill failures are exposed in /status. No fake candles are created across feed gaps. After process restart, history is reloaded before readiness.
 
 ## Configuration
 
@@ -75,7 +75,7 @@ GitHub Actions runs the test suite on pushes and pull requests. The included bac
 
 ## Remaining production gates
 
-This repository is a substantial first implementation, but it is not honestly possible to certify live production readiness from source inspection alone. Before relying on it, verify a live Upstox V3 message against the SDK callback normalizer, validate 1-minute/5-minute candle boundaries during a market session, test reconnect and stale-feed scenarios, confirm Telegram delivery/retry in Neon, and run historical/out-of-sample performance validation. The signal lifecycle is in-memory and resets on process restart; persist open virtual lifecycle state before using it for long-running audit-grade tracking. A configurable spread veto (default 30 bps) is applied when bid/ask fields are present in the decoded full-feed payload; validate those fields against a live sample because SDK feed shape may evolve. When no depth quote is present, the spread is unknown and the signal is not rejected by this particular gate.
+This repository is a substantial first implementation, but it is not honestly possible to certify live production readiness from source inspection alone. Before relying on it, verify a live Upstox V3 message against the SDK callback normalizer, validate 1-minute/5-minute candle boundaries during a market session, test reconnect and stale-feed scenarios, confirm Telegram delivery/retry in Neon, and run historical/out-of-sample performance validation. The active virtual signal lifecycle is currently in-memory and resets on process restart; completed lifecycle events are persisted, but open lifecycle state should be reconstructed from the event history or persisted as a current-state table before audit-grade unattended operation. A configurable spread veto (default 30 bps) is applied when bid/ask fields are present in the decoded full-feed payload; validate those fields against a live sample because SDK feed shape may evolve. When no depth quote is present, the spread is unknown and the signal is not rejected by this particular gate.
 
 ## Official references
 
