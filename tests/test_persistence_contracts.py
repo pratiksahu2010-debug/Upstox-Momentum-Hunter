@@ -40,3 +40,8 @@ def test_telegram_migration_exposes_uncertain_and_failed_states():
     sql = Path("migrations/007_telegram_delivery_states.sql").read_text(encoding="utf-8")
     assert "'uncertain'" in sql
     assert "'failed'" in sql
+
+def test_reference_performance_migration_is_explicitly_non_broker_pnl():
+    sql = Path("migrations/008_reference_performance_metrics.sql").read_text(encoding="utf-8")
+    assert "realized_r" in sql
+    assert "calls_wins" in sql and "puts_wins" in sql
