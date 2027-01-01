@@ -54,6 +54,8 @@ def test_store_writes_signal_lifecycle_and_daily_reference_stats():
                 "SELECT id FROM signals WHERE symbol=$1 AND candle_ts=$2", symbol,
                 datetime.fromisoformat(stamp))
             assert row is not None
+            restored = await store.load_trade_snapshot()
+            assert len(restored) == 1 and restored[0]["symbol"] == symbol
             partial = {"symbol": symbol, "direction": "LONG", "entry": 100.0,
                 "stop": 100.0, "remaining_fraction": 0.5, "status": "OPEN",
                 "opened_at": stamp, "exit_price": 102.0, "best_price": 103.0}
@@ -65,6 +67,7 @@ def test_store_writes_signal_lifecycle_and_daily_reference_stats():
             assert trade["status"] == "CLOSED"
             assert trade["realized_r"] == pytest.approx(1.75)
             assert trade["exit_price"] == 105.0
+            assert await store.load_trade_snapshot() == []
             await store.save_evaluation(symbol, datetime.fromisoformat(stamp), True, "LONG",
                 82.0, None, {"adx": 25.0, "rvol": 1.8, "market_regime": "TRENDING"})
             await store.upsert_symbol_status(symbol, last_signal_direction="LONG",
