@@ -26,12 +26,16 @@ class Store:
               id BIGSERIAL PRIMARY KEY,event_type TEXT NOT NULL,payload JSONB NOT NULL,
               created_at TIMESTAMPTZ NOT NULL DEFAULT now());
             CREATE TABLE IF NOT EXISTS candles(
-              id BIGSERIAL PRIMARY KEY,symbol TEXT NOT NULL,timeframe SMALLINT NOT NULL,
+              id BIGSERIAL PRIMARY KEY,symbol TEXT NOT NULL,timeframe SMALLINT NOT NULL CHECK(timeframe IN (1,5)),
               candle_ts TIMESTAMPTZ NOT NULL,open DOUBLE PRECISION NOT NULL,high DOUBLE PRECISION NOT NULL,
               low DOUBLE PRECISION NOT NULL,close DOUBLE PRECISION NOT NULL,volume DOUBLE PRECISION NOT NULL,
               delta_volume DOUBLE PRECISION NOT NULL,tick_count INTEGER NOT NULL,
               UNIQUE(symbol,timeframe,candle_ts));
             CREATE INDEX IF NOT EXISTS ix_candles_symbol_time ON candles(symbol,timeframe,candle_ts DESC);
+            CREATE TABLE IF NOT EXISTS virtual_trades(
+              symbol TEXT NOT NULL,direction TEXT NOT NULL CHECK(direction IN ('LONG','SHORT')),
+              payload JSONB NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+              PRIMARY KEY(symbol,direction));
             """)
     async def save_signal(self,s,message):
         if not self.pool: return True
@@ -43,7 +47,8 @@ class Store:
                   s.symbol,s.direction,__import__("datetime").datetime.fromisoformat(s.timestamp),
                   s.score,json.dumps(s.json()))
                 if row is None: return False
-                await c.execute("INSERT INTO telegram_outbox(signal_id,message) VALUES($1,$2)",row["id"],message)
+                if settings.telegram_bot_token and settings.telegram_chat_id:
+                    await c.execute("INSERT INTO telegram_outbox(signal_id,message) VALUES($1,$2)",row["id"],message)
         return True
     async def save_candle(self,symbol,timeframe,candle):
         if not self.pool: return
@@ -52,6 +57,24 @@ class Store:
           ON CONFLICT(symbol,timeframe,candle_ts) DO NOTHING""",
           symbol,timeframe,candle.start,candle.open,candle.high,candle.low,candle.close,
           candle.volume,candle.delta_volume,candle.ticks)
+    async def save_trade_snapshot(self, trades):
+        if not self.pool:
+            return
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                await c.execute("DELETE FROM virtual_trades")
+                for trade in trades:
+                    await c.execute("""INSERT INTO virtual_trades(symbol,direction,payload)
+                        VALUES($1,$2,$3::jsonb)""",
+                        trade["symbol"], trade["direction"], json.dumps(trade))
+
+    async def load_trade_snapshot(self):
+        if not self.pool:
+            return []
+        rows = await self.pool.fetch("SELECT payload FROM virtual_trades ORDER BY symbol,direction")
+        return [json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"]
+                for row in rows]
+
     async def save_event(self,event_type,payload):
         if not self.pool: return
         await self.pool.execute("INSERT INTO feed_events(event_type,payload) VALUES($1,$2::jsonb)",
