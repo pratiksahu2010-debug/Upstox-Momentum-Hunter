@@ -1,7 +1,7 @@
 from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 import pandas as pd
 IST=ZoneInfo("Asia/Kolkata")
@@ -24,6 +24,18 @@ class CandleBuilder:
         self.history=defaultdict(lambda: deque(maxlen=max_rows))
         self.last_price={}
         self.last_cum_volume={}
+    def seed(self, symbol: str, minutes: int, rows: list):
+        """Seed completed historical candles; rows are [timestamp,o,h,l,c,volume,...]."""
+        key=(symbol,minutes)
+        existing={x.start for x in self.history[key]}
+        for row in sorted(rows,key=lambda r:r[0]):
+            ts=pd.Timestamp(row[0]).to_pydatetime().astimezone(IST)
+            ts=ts.replace(second=0,microsecond=0)
+            if ts in existing: continue
+            self.history[key].append(Candle(ts,float(row[1]),float(row[2]),float(row[3]),
+                float(row[4]),float(row[5] or 0),0,0.0))
+            existing.add(ts)
+        self.history[key]=deque(sorted(self.history[key],key=lambda x:x.start),maxlen=self.max_rows)
     def on_tick(self, symbol: str, price: float, cumulative_volume: float|None, ts: datetime):
         if price<=0: return []
         ts=ts.astimezone(IST)
@@ -49,8 +61,7 @@ class CandleBuilder:
                 cur=self.current[key]
             cur.high=max(cur.high,price); cur.low=min(cur.low,price); cur.close=price
             cur.ticks+=1
-            if cumulative_volume is not None and signed_volume>=0: cur.volume+=max(0,signed_volume)
-            elif cumulative_volume is not None: cur.volume+=abs(signed_volume)
+            cur.volume+=abs(signed_volume)
             cur.delta_volume+=signed_volume
         return closed
     def frame(self,symbol,minutes=5):
@@ -60,4 +71,5 @@ class CandleBuilder:
              "volume":x.volume,"ticks":x.ticks,"delta_volume":x.delta_volume} for x in rows],
              index=pd.DatetimeIndex([x.start for x in rows],name="timestamp"))
     def snapshot(self):
-        return {"symbols_with_history":len({k[0] for k in self.history}),"active_builders":len(self.current)}
+        return {"symbols_with_history":len({k[0] for k in self.history if self.history[k]}),
+                "active_builders":len(self.current)}
