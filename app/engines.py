@@ -56,7 +56,8 @@ def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
     if abs(float(x.close-x.ema9))/float(x.atr)>max_extension: return None
     swing=float(d.low.iloc[-4:].min()) if sign>0 else float(d.high.iloc[-4:].max())
     atr_stop=float(x.close-sign*1.2*x.atr)
-    stop=swing if sign*(x.close-swing)>0 and abs(x.close-swing)<=1.8*x.atr else atr_stop
+    swing_distance=abs(float(x.close-swing))
+    stop=swing if sign*(x.close-swing)>0 and .5*x.atr<=swing_distance<=1.8*x.atr else atr_stop
     risk=abs(float(x.close-stop))
     if risk<=0: return None
     t1=float(x.close+sign*1.0*risk); t2=float(x.close+sign*2.5*risk)
