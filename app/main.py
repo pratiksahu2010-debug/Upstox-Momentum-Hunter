@@ -149,7 +149,8 @@ async def _refresh_symbol_history(symbol):
         builder.seed(symbol,1,rows1)
         log.info('Historical candles refreshed after feed gap: %s',symbol)
     except Exception as exc:
-        await store.record_health("backfill","GAP_RECOVERY_FAILED",str(exc),"ERROR",symbol)
+        try: await store.record_health("backfill","GAP_RECOVERY_FAILED",str(exc),"ERROR",symbol)
+        except Exception: pass
         log.exception('Could not refresh historical candles after gap for %s',symbol)
     finally:
         refreshing_symbols.discard(symbol)
@@ -344,10 +345,12 @@ async def _market_loop():
         instruments=instruments[:settings.max_subscriptions]
         state["universe_active"]=len(instruments); state["universe_rejected"]=rejected
         for rejected_symbol,reject_reason in rejected.items():
-            await store.upsert_symbol_status(rejected_symbol,active=False,feed_status="unresolved_contract",
-                last_rejection_reason="UNRESOLVED_CONTRACT",
-                status_payload={"reason":reject_reason})
-            await store.record_health("universe","UNRESOLVED_CONTRACT",reject_reason,"WARNING",rejected_symbol)
+            try:
+                await store.upsert_symbol_status(rejected_symbol,active=False,feed_status="unresolved_contract",
+                    last_rejection_reason="UNRESOLVED_CONTRACT",
+                    status_payload={"reason":reject_reason})
+                await store.record_health("universe","UNRESOLVED_CONTRACT",reject_reason,"WARNING",rejected_symbol)
+            except Exception: log.exception("Could not persist unresolved symbol status: %s",rejected_symbol)
         key_to_symbol.update({x["instrument_key"]:x["symbol"] for x in instruments})
         key_to_volume_symbol.update({x["volume_key"]:x["symbol"] for x in instruments if x.get("volume_key")})
         symbol_volume_key.update({x["symbol"]:x["volume_key"] for x in instruments if x.get("volume_key")})
@@ -378,19 +381,23 @@ async def _market_loop():
                     rows1=with_proxy_volume(rows1,vrows1)
                 builder.seed(item["symbol"],5,rows5)
                 builder.seed(item["symbol"],1,rows1)
-                await store.upsert_symbol_status(item["symbol"],instrument_key=item["instrument_key"],
-                    active=True,feed_status="warmed",status_payload={"history_5m":len(builder.frame(item["symbol"],5)),
-                    "history_1m":len(builder.frame(item["symbol"],1))})
+                try:
+                    await store.upsert_symbol_status(item["symbol"],instrument_key=item["instrument_key"],
+                        active=True,feed_status="warmed",status_payload={"history_5m":len(builder.frame(item["symbol"],5)),
+                        "history_1m":len(builder.frame(item["symbol"],1))})
+                except Exception: log.exception("Could not persist warmed symbol status: %s",item["symbol"])
                 if len(builder.frame(item["symbol"],5))>=220 and len(builder.frame(item["symbol"],1))>=25:
                     ready.append(item["symbol"])
                 else:
                     state["backfill_failed"].append(item["symbol"]+": insufficient completed 1m/5m history")
             except Exception as exc:
                 state["backfill_failed"].append(item["symbol"]+": "+str(exc))
-                await store.upsert_symbol_status(item["symbol"],instrument_key=item.get("instrument_key"),
-                    active=False,feed_status="backfill_failed",last_rejection_reason="HISTORICAL_BACKFILL_FAILED",
-                    status_payload={"error":str(exc)[:500]})
-                await store.record_health("backfill","HISTORY_BACKFILL_FAILED",str(exc),"ERROR",item["symbol"])
+                try:
+                    await store.upsert_symbol_status(item["symbol"],instrument_key=item.get("instrument_key"),
+                        active=False,feed_status="backfill_failed",last_rejection_reason="HISTORICAL_BACKFILL_FAILED",
+                        status_payload={"error":str(exc)[:500]})
+                    await store.record_health("backfill","HISTORY_BACKFILL_FAILED",str(exc),"ERROR",item["symbol"])
+                except Exception: log.exception("Could not persist backfill failure: %s",item["symbol"])
                 log.warning("backfill failed %s: %s",item["symbol"],exc)
         if settings.upstox_access_token:
             await asyncio.gather(*(warm(x) for x in instruments))
@@ -401,7 +408,10 @@ async def _market_loop():
         stream_keys.extend(x["volume_key"] for x in instruments if x.get("volume_key"))
         await _start_stream(stream_keys[:settings.max_subscriptions])
     except Exception as exc:
-        state["last_error"]=str(exc); log.exception("Market-data initialization failed")
+        state["last_error"]=str(exc)
+        try: await store.record_health("runtime","MARKET_INITIALIZATION_FAILED",str(exc),"ERROR")
+        except Exception: pass
+        log.exception("Market-data initialization failed")
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
