@@ -31,3 +31,57 @@ def test_all_neon_migrations_apply_in_order():
         finally:
             await conn.close()
     asyncio.run(run())
+
+def test_store_writes_signal_lifecycle_and_daily_reference_stats():
+    from datetime import datetime, date
+    from types import SimpleNamespace
+    from app.store import Store
+
+    async def run():
+        store = Store()
+        store.pool = await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=2)
+        stamp = "2027-01-01T09:20:00+05:30"
+        symbol = "NEON_CI_TEST"
+        payload = {"symbol": symbol, "direction": "LONG", "score": 82.0,
+                   "entry": 100.0, "stop": 98.0, "target1": 102.0, "target2": 105.0,
+                   "adx": 25.0, "rvol": 1.8, "timestamp": stamp, "setup": "TEST"}
+        signal = SimpleNamespace(symbol=symbol, direction="LONG", timestamp=stamp,
+            score=82.0, entry=100.0, stop=98.0, adx=25.0, rvol=1.8,
+            json=lambda: payload)
+        try:
+            assert await store.save_signal(signal, "CI test signal")
+            row = await store.pool.fetchrow(
+                "SELECT id FROM signals WHERE symbol=$1 AND candle_ts=$2", symbol,
+                datetime.fromisoformat(stamp))
+            assert row is not None
+            partial = {"symbol": symbol, "direction": "LONG", "entry": 100.0,
+                "stop": 100.0, "remaining_fraction": 0.5, "status": "OPEN",
+                "opened_at": stamp, "exit_price": 102.0, "best_price": 103.0}
+            await store.save_lifecycle_event("TARGET1_PARTIAL_50_BREAKEVEN", partial, "")
+            final = {**partial, "stop": 103.0, "exit_price": 105.0, "best_price": 106.0}
+            await store.save_lifecycle_event("TARGET2_REACHED", final, "")
+            trade = await store.pool.fetchrow(
+                "SELECT status,realized_r,exit_price FROM trades WHERE signal_id=$1", row["id"])
+            assert trade["status"] == "CLOSED"
+            assert trade["realized_r"] == pytest.approx(1.75)
+            assert trade["exit_price"] == 105.0
+            await store.save_evaluation(symbol, datetime.fromisoformat(stamp), True, "LONG",
+                82.0, None, {"adx": 25.0, "rvol": 1.8, "market_regime": "TRENDING"})
+            await store.upsert_symbol_status(symbol, last_signal_direction="LONG",
+                last_quality_score=82.0, feed_status="active")
+            await store.record_health("ci", "STORE_TEST", "Neon persistence integration passed")
+            await store.refresh_daily_stats(date(2027, 1, 1))
+            stats = (await store.daily_stats(1))[0]
+            assert stats["signals_total"] >= 1
+            assert stats["calls_wins"] >= 1
+            assert stats["avg_realized_r"] is not None
+        finally:
+            await store.pool.execute("DELETE FROM trade_events WHERE trade_id IN (SELECT id FROM trades WHERE symbol=$1)", symbol)
+            await store.pool.execute("DELETE FROM trades WHERE symbol=$1", symbol)
+            await store.pool.execute("DELETE FROM signals WHERE symbol=$1", symbol)
+            await store.pool.execute("DELETE FROM symbol_evaluations WHERE symbol=$1", symbol)
+            await store.pool.execute("DELETE FROM symbol_status WHERE symbol=$1", symbol)
+            await store.pool.execute("DELETE FROM health_events WHERE component='ci' AND event_type='STORE_TEST'")
+            await store.pool.execute("DELETE FROM daily_stats WHERE report_date=$1", date(2027, 1, 1))
+            await store.close()
+    asyncio.run(run())
