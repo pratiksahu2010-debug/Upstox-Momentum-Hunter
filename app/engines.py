@@ -45,7 +45,7 @@ def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
     if not direction: return None
     sign=1 if direction=="LONG" else -1; reasons=[]
     # Engine 1: volatility and directional expansion (45 points).
-    squeeze_release=bool(p.squeeze or x.squeeze or x.bb_width_pct<.25)
+    squeeze_release=bool(p["squeeze"] or x["squeeze"] or x.bb_width_pct<.25)
     e1a=10 if squeeze_release and x.bb_width>p.bb_width else 5 if x.bb_width>p.bb_width else 0
     e1b=10 if sign*x.macd_accel>0 and sign*x.macd_hist>0 else 5 if sign*x.macd_hist>0 else 0
     e1c=min(10,max(0,10*(float(x.rvol)-1)/max(min_rvol-1,.1)))
