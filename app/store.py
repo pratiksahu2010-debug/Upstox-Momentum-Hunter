@@ -38,7 +38,7 @@ class Store:
                   ON CONFLICT(signal_id) DO NOTHING""",
                   row["id"],s.symbol,s.direction,s.entry,s.stop,
                   __import__("datetime").datetime.fromisoformat(s.timestamp),s.score,s.adx,s.rvol,
-                  payload.get("setup"),json.dumps(payload))
+                  ("TRENDING" if s.adx>=20 else "RANGE_OR_WEAK_TREND"),json.dumps(payload))
                 if settings.telegram_bot_token and settings.telegram_chat_id:
                     await c.execute("INSERT INTO telegram_outbox(signal_id,message) VALUES($1,$2)",row["id"],message)
         return True
@@ -98,7 +98,7 @@ class Store:
                     await c.execute("""INSERT INTO trade_events
                         (trade_id,event_type,reference_price,stop_price,remaining_fraction,payload)
                         VALUES($1,$2,$3,$4,$5,$6::jsonb)""",trade_id,event_type,
-                        payload.get("exit_price") or payload.get("entry"),payload.get("stop"),
+                        payload.get("best_price") or payload.get("exit_price") or payload.get("entry"),payload.get("stop"),
                         payload.get("remaining_fraction"),json.dumps(payload))
                 if message and settings.telegram_bot_token and settings.telegram_chat_id:
                     await c.execute(
