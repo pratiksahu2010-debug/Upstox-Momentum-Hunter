@@ -197,7 +197,7 @@ async def _evaluate_symbol(symbol,candle_ts):
             try:
                 if len(frame)>=2:
                     d=enrich(frame); x=d.iloc[-1]
-                    for key in ("close","atr","rvol","adx","vwap","ema9","ema21","macd_hist","di_plus","di_minus"):
+                    for key in ("open","high","low","close","volume","atr","rvol","adx","vwap","ema9","ema21","macd_hist","macd_accel","di_plus","di_minus","range_atr","close_location","bb_width","bb_width_pct"):
                         value=x.get(key)
                         if value is not None and not pd.isna(value): metrics[key]=float(value)
                     metrics["market_regime"]="TRENDING" if metrics.get("adx",0)>=20 else "RANGE_OR_WEAK_TREND"
@@ -228,7 +228,7 @@ async def _evaluate_symbol(symbol,candle_ts):
                 else:
                     metrics.update({"quality_score":signal.score,"adx":signal.adx,"rvol":signal.rvol,
                         "atr":signal.atr,"direction":signal.direction,"setup":signal.setup,
-                        "entry":signal.entry,"stop":signal.stop,"target1":signal.target1,
+                        "entry":signal.entry,"stop":signal.stop,"stop_distance":abs(signal.entry-signal.stop),"target1":signal.target1,
                         "target2":signal.target2,"rr":signal.rr,
                         "market_regime":"TRENDING" if signal.adx>=20 else "RANGE_OR_WEAK_TREND"})
                     key=(signal.symbol,signal.direction)
