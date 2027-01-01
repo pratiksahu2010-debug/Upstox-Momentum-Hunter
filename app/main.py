@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from app.config import settings
 from app.universe import load_universe
 from app.candles import CandleBuilder
-from app.engines import evaluate
+from app.engines import evaluate,rank_opportunity
 from app.alerts import send_telegram,format_signal
 from app.store import Store
 from app.backfill import backfill_symbol
@@ -17,7 +17,8 @@ logging.basicConfig(level=settings.log_level.upper(),format="%(asctime)s %(level
 log=logging.getLogger("momentum-hunter"); IST=ZoneInfo("Asia/Kolkata")
 state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None,
  "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
- "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None}
+ "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None,
+ "active_opportunities":[]}
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
 streamer=None; loop=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
 symbol_cumulative_volume={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
@@ -125,6 +126,11 @@ async def _evaluate_symbol(symbol,candle_ts):
     frame=builder.frame(symbol,5)
     if frame.empty: return
     try:
+        ranked=rank_opportunity(symbol,frame)
+        if ranked:
+            ranking={item["symbol"]:item for item in state["active_opportunities"]}
+            ranking[symbol]=ranked
+            state["active_opportunities"]=sorted(ranking.values(),key=lambda item:item["rank_score"],reverse=True)[:30]
         signal=evaluate(symbol,frame,settings.min_signal_score,settings.min_relative_volume,
                         settings.min_rr,settings.max_extension_atr)
         if not signal: return
