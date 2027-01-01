@@ -22,6 +22,7 @@ state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
 streamer=None; loop=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
 symbol_cumulative_volume={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
+symbol_volume_key={}; refreshing_symbols=set()
 
 def _walk(obj):
     if isinstance(obj,dict):
@@ -96,7 +97,11 @@ def _handle_message(message):
         symbol_last_tick[symbol]=signature
         if spread is not None: symbol_spread_bps[symbol]=spread
         state["last_tick"]=received.isoformat(); state["ticks"]+=1
-        for minutes,candle in builder.on_tick(symbol,price,volume,ts):
+        gaps_before=builder.gaps[symbol]
+        closed_bars=builder.on_tick(symbol,price,volume,ts)
+        if builder.gaps[symbol] > gaps_before:
+            asyncio.create_task(_refresh_symbol_history(symbol))
+        for minutes,candle in closed_bars:
             asyncio.create_task(_persist_candle(symbol,minutes,candle))
             if minutes==1:
                 for trade,event in trade_manager.on_bar(symbol,candle,builder.frame(symbol,1)):
@@ -104,6 +109,34 @@ def _handle_message(message):
                 asyncio.create_task(_persist_trade_state())
             elif minutes==5:
                 asyncio.create_task(_evaluate_symbol(symbol,candle.start))
+
+async def _refresh_symbol_history(symbol):
+    if symbol in refreshing_symbols or not settings.upstox_access_token:
+        return
+    refreshing_symbols.add(symbol)
+    try:
+        price_key=next((key for key,value in key_to_symbol.items() if value==symbol),None)
+        if not price_key:
+            return
+        rows5,rows1=await asyncio.gather(
+            backfill_symbol(price_key,settings.upstox_access_token,'5'),
+            backfill_symbol(price_key,settings.upstox_access_token,'1'))
+        volume_key=symbol_volume_key.get(symbol)
+        if volume_key and symbol_kind.get(symbol)=='INDEX':
+            v5,v1=await asyncio.gather(
+                backfill_symbol(volume_key,settings.upstox_access_token,'5'),
+                backfill_symbol(volume_key,settings.upstox_access_token,'1'))
+            def merge_volume(prices,volumes):
+                lookup={str(row[0]):float(row[5] or 0) for row in volumes}
+                return [[*row[:5],lookup.get(str(row[0]),float(row[5] or 0)),*row[6:]] for row in prices]
+            rows5,rows1=merge_volume(rows5,v5),merge_volume(rows1,v1)
+        builder.seed(symbol,5,rows5)
+        builder.seed(symbol,1,rows1)
+        log.info('Historical candles refreshed after feed gap: %s',symbol)
+    except Exception:
+        log.exception('Could not refresh historical candles after gap for %s',symbol)
+    finally:
+        refreshing_symbols.discard(symbol)
 
 async def _persist_trade_state():
     try:
@@ -217,6 +250,7 @@ async def _market_loop():
         state["universe_active"]=len(instruments); state["universe_rejected"]=rejected
         key_to_symbol.update({x["instrument_key"]:x["symbol"] for x in instruments})
         key_to_volume_symbol.update({x["volume_key"]:x["symbol"] for x in instruments if x.get("volume_key")})
+        symbol_volume_key.update({x["symbol"]:x["volume_key"] for x in instruments if x.get("volume_key")})
         symbol_kind.update({x["symbol"]:x["kind"] for x in instruments})
         semaphore=asyncio.Semaphore(8); rate_lock=asyncio.Lock(); next_request=[0.0]; ready=[]
         async def limited_backfill(key,interval):
