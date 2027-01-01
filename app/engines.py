@@ -11,9 +11,30 @@ class Decision:
     structure:str; momentum:str; timestamp:str; reasons:list[str]
     def json(self): return asdict(self)
 
+def _valid_market_frame(frame: pd.DataFrame, expected_minutes: int = 5) -> bool:
+    if frame is None or len(frame) < 2 or not isinstance(frame.index, pd.DatetimeIndex):
+        return False
+    if not frame.index.is_monotonic_increasing or frame.index.has_duplicates:
+        return False
+    required = ["open", "high", "low", "close", "volume"]
+    if any(col not in frame.columns for col in required):
+        return False
+    values = frame[required].tail(220)
+    if values.isna().any().any() or (values[["open","high","low","close"]] <= 0).any().any():
+        return False
+    if (values.high < values.low).any() or (values.volume < 0).any():
+        return False
+    idx = frame.index[-220:]
+    for left, right in zip(idx[:-1], idx[1:]):
+        if left.date() == right.date():
+            seconds = (right-left).total_seconds()
+            if seconds > expected_minutes*60 and seconds < 6*60*60:
+                return False
+    return True
+
 def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
              max_extension=1.25,engines=("momentum","entry","trend"))->Decision|None:
-    if len(frame)<220: return None
+    if len(frame)<220 or not _valid_market_frame(frame): return None
     d=enrich(frame); x=d.iloc[-1]; p=d.iloc[-2]
     required=["atr","rvol","ema9","ema21","macd_hist","macd_accel","adx","vwap",
              "donchian_high","donchian_low","range_atr","close_location","bb_width"]
@@ -73,7 +94,7 @@ def evaluate(symbol:str,frame:pd.DataFrame,min_score=70,min_rvol=1.5,min_rr=1.5,
 
 def rank_opportunity(symbol:str,frame:pd.DataFrame)->dict|None:
     """Lightweight broad-universe ranking; never removes symbols from the scan."""
-    if len(frame)<220: return None
+    if len(frame)<220 or not _valid_market_frame(frame): return None
     d=enrich(frame); x=d.iloc[-1]
     required=["rvol","atr","range_atr","adx","ema9","ema21","macd_hist","bb_width","bb_width_pct"]
     if x[required].isna().any() or x.close<=0: return None
