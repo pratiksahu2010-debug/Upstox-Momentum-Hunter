@@ -81,3 +81,32 @@ def test_backtest_default_holding_period_matches_intraday_window():
     import inspect
     from app.backtest import run_backtest
     assert inspect.signature(run_backtest).parameters["max_hold_bars"].default == 12
+
+
+def test_evaluator_rejects_intraday_data_holes():
+    idx=pd.date_range("2026-01-01 09:15",periods=250,freq="5min",tz="Asia/Kolkata")
+    idx=idx.delete(120)
+    close=pd.Series(range(100,349),index=idx,dtype=float)
+    d=pd.DataFrame({"open":close-.2,"high":close+1,"low":close-1,"close":close,
+                    "volume":1000.,"delta_volume":0.},index=idx)
+    assert evaluate("GAP",d) is None
+
+def test_trade_manager_assumes_stop_before_target_on_ambiguous_bar():
+    from types import SimpleNamespace
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.trade_manager import TradeManager
+    from app.candles import Candle
+    idx=pd.date_range("2026-01-01 09:15",periods=30,freq="1min",tz="Asia/Kolkata")
+    close=pd.Series([100+i*.01 for i in range(30)],index=idx)
+    frame=pd.DataFrame({"open":close,"high":close+1,"low":close-1,"close":close,
+                        "volume":1000.,"delta_volume":0.},index=idx)
+    manager=TradeManager()
+    signal=SimpleNamespace(symbol="ABC",direction="LONG",entry=100,stop=99,
+        target1=102,target2=105,timestamp="2026-01-01T09:20:00+05:30")
+    manager.register(signal)
+    candle=Candle(datetime(2026,1,1,9,45,tzinfo=ZoneInfo("Asia/Kolkata")),
+                  100,106,98,104,100,5,0)
+    events=manager.on_bar("ABC",candle,frame)
+    assert len(events)==1 and events[0][1]=="STOP_INVALIDATED"
+    assert not manager.active
