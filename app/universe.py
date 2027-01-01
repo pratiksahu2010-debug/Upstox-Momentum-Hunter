@@ -13,7 +13,7 @@ WATCHLIST=[
 "BSE","MCX","DIXON","POLYCAB","PERSISTENT","TRENT","BEL","HAL","BHEL","RVNL","IRFC","HUDCO","MAZDOCK","SOLARINDS","LAURUSLABS","GLENMARK","BIOCON","GODREJPROP","APLAPOLLO","SAIL",
 "CUPID","GROWW","HBLENGINE","LLOYDSME","TDPOWERS","WOCKPHARMA","COROMANDEL","DATAPATN","NAVINFLUOR","SYRMA"]
 INDEX_ALIASES={"NIFTY":"Nifty 50","BANKNIFTY":"Nifty Bank","FINNIFTY":"Nifty Fin Service",
-"MIDCPNIFTY":"Nifty Midcap 100","NIFTYNXT50":"Nifty Next 50"}
+"MIDCPNIFTY":"Nifty Midcap Select","NIFTYNXT50":"Nifty Next 50"}
 
 async def load_universe(limit:int=100)->tuple[list[dict],dict]:
     async with httpx.AsyncClient(timeout=45,follow_redirects=True) as client:
