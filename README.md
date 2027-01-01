@@ -44,7 +44,7 @@ Every completed 5-minute symbol evaluation is stored, including insufficient-his
 
 Telegram delivery is transactional with signal/lifecycle persistence. Failed sends retry with bounded exponential backoff and become `failed` after 10 attempts. If a worker lease expires while a message is in `sending`, the row becomes `uncertain` and is not automatically resent: Telegram does not provide an idempotency key, so blindly retrying could duplicate an alert. Reconcile uncertain rows manually before re-queuing.
 
-Daily summaries are refreshed automatically after the configured market close on weekdays. Inspect the latest counts and daily history at `/analytics`; `/status` includes a compact database summary. Database migration versions are tracked in `schema_migrations` and applied in order at startup.
+Daily summaries are refreshed automatically after the configured market close on weekdays. They include CALL/LONG and PUT/SHORT wins/losses, average reference R, holding time, exit categories and accepted-signal quality-score buckets. Reference R is calculated from the virtual entry/stop/exit assumptions, including the 50% target-one partial; it is not broker P&L and does not include actual fills or charges. Inspect the latest counts and daily history at `/analytics`; `/status` includes a compact database summary. Database migration versions are tracked in `schema_migrations` and applied in order at startup.
 
 ## Safety
 
