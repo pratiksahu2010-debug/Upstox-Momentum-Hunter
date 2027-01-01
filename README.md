@@ -20,6 +20,32 @@ The target repository was empty at the start (GitHub reported repository size 0 
 - `app/alerts.py`: detailed Telegram signal and management alerts with TradingView link and explicit estimated-CVD disclosure.
 - `app/main.py`: FastAPI lifecycle, one stream manager, /ping, /health, /ready and /status.
 
+## Neon persistence and analytics
+
+Neon PostgreSQL is the durable system of record. The runtime keeps WebSocket ticks in memory and does not write individual ticks to the database. It persists completed candles, accepted signals, per-symbol completed 5-minute evaluations, trade lifecycle events, delivery outcomes and operational events.
+
+The versioned migrations add these data areas:
+
+| Table | Stored information |
+| --- | --- |
+| `signals` | Idempotent accepted LONG/SHORT signals and their original reference setup |
+| `trades` | One virtual trade per accepted signal, original stop, current stop, reference exit, reason and timestamps |
+| `trade_events` | Append-only partial exits, stop changes, final exits and supersession events |
+| `symbol_evaluations` | One upserted result per symbol and completed 5-minute candle, including rejection reason and indicator snapshot |
+| `symbol_status` | Latest active/unresolved state, latest price/evaluation, score, rejection and feed status for each watchlist symbol |
+| `telegram_outbox` | Queued, sending, retry, sent, failed and uncertain Telegram delivery states |
+| `health_events` | WebSocket, backfill, candle-gap, database, evaluation, Telegram and runtime diagnostics |
+| `bot_runs` | Process startup/shutdown and instance history |
+| `daily_stats` | Recalculated daily signal/evaluation counts, score averages, holding time and exit categories |
+
+`trades` and `trade_events` contain **reference/virtual prices only**. They are not broker-confirmed fills, positions or P&L. LONG and SHORT signal counts are shown as CALL and PUT counts in the daily summary for directional reporting; they do not imply option contracts were traded.
+
+Every completed 5-minute symbol evaluation is stored, including insufficient-history, stale-candle, spread-veto, cooldown, duplicate and no-setup outcomes. Rejected or unresolved symbols are also represented in `symbol_status`. The evaluation history uses a unique `(symbol,candle_ts)` key so a retry updates the same candle rather than duplicating it.
+
+Telegram delivery is transactional with signal/lifecycle persistence. Failed sends retry with bounded exponential backoff and become `failed` after 10 attempts. If a worker lease expires while a message is in `sending`, the row becomes `uncertain` and is not automatically resent: Telegram does not provide an idempotency key, so blindly retrying could duplicate an alert. Reconcile uncertain rows manually before re-queuing.
+
+Daily summaries are refreshed automatically after the configured market close on weekdays. Inspect the latest counts and daily history at `/analytics`; `/status` includes a compact database summary. Database migration versions are tracked in `schema_migrations` and applied in order at startup.
+
 ## Safety
 
 There are no order placement, modification, cancellation or execution calls. This project is permanently signal-only. Entry, stop and target prices are analytical reference levels, not broker orders. No profitability claim is made.
