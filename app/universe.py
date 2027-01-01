@@ -1,7 +1,7 @@
 """Resolve logical watchlist symbols against Upstox's daily instrument master."""
 from __future__ import annotations
-import logging
-from datetime import datetime, timezone
+import gzip,json,logging
+from datetime import datetime,timezone
 import httpx
 log=logging.getLogger(__name__)
 MASTER_URL="https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
@@ -17,7 +17,10 @@ INDEX_ALIASES={"NIFTY":"Nifty 50","BANKNIFTY":"Nifty Bank","FINNIFTY":"Nifty Fin
 
 async def load_universe(limit:int=100)->tuple[list[dict],dict]:
     async with httpx.AsyncClient(timeout=45,follow_redirects=True) as client:
-        response=await client.get(MASTER_URL); response.raise_for_status(); rows=response.json()
+        response=await client.get(MASTER_URL); response.raise_for_status()
+        raw=response.content
+        if raw[:2]==b"\\x1f\\x8b": raw=gzip.decompress(raw)
+        rows=json.loads(raw)
     if not isinstance(rows,list): raise ValueError("Unexpected Upstox instrument-master format")
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     futures={}
