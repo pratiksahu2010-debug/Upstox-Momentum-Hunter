@@ -19,7 +19,7 @@ state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None
  "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
  "backfill_ready":0,"backfill_failed":[],"alerts_sent":0}
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
-streamer=None; loop=None; key_to_symbol={}; symbol_last_tick={}; last_alert={}
+streamer=None; loop=None; key_to_symbol={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
 
 def _walk(obj):
     if isinstance(obj,dict):
@@ -45,15 +45,16 @@ def _extract_tick(message):
                 if node.get("bidP") is not None and node.get("askP") is not None:
                     bid=node["bidP"]; ask=node["askP"]
             if ltpc and ltpc.get("ltp") is not None:
+                spread=((float(ask)-float(bid))/((float(ask)+float(bid))/2)*10000
+                        if bid and ask and float(ask)>=float(bid)>0 else None)
                 out.append((instrument_key,float(ltpc["ltp"]),
-                  float(volume) if volume is not None else None,ltpc.get("ltt"),
-                  float(bid) if bid else None,float(ask) if ask else None))
+                  float(volume) if volume is not None else None,ltpc.get("ltt"),spread))
     if not out:
         for node in _walk(message):
             key=node.get("instrument_key") or node.get("instrumentKey"); ltpc=node.get("ltpc")
             if key and isinstance(ltpc,dict) and ltpc.get("ltp") is not None:
                 out.append((key,float(ltpc["ltp"]),float(node.get("vtt",0)) or None,
-                            ltpc.get("ltt"),None,None))
+                            ltpc.get("ltt"),None))
     return list({x[0]:x for x in out}.values())
 
 def _tick_datetime(value,received):
@@ -69,13 +70,14 @@ def _on_message(message):
 
 def _handle_message(message):
     received=datetime.now(IST)
-    for key,price,volume,tick_ts,bid,ask in _extract_tick(message):
+    for key,price,volume,tick_ts,spread in _extract_tick(message):
         symbol=key_to_symbol.get(key)
         if not symbol: continue
         ts=_tick_datetime(tick_ts,received)
         previous=symbol_last_tick.get(symbol)
         if previous and ts<=previous: continue
         symbol_last_tick[symbol]=ts
+        if spread is not None: symbol_spread_bps[symbol]=spread
         state["last_tick"]=received.isoformat(); state["ticks"]+=1
         for minutes,candle in builder.on_tick(symbol,price,volume,ts):
             if minutes==1:
@@ -95,6 +97,8 @@ async def _evaluate_symbol(symbol,candle_ts):
     now=datetime.now(IST)
     if now.time()<datetime.strptime(settings.market_open,"%H:%M").time() or now.time()>datetime.strptime(settings.market_close,"%H:%M").time(): return
     if (now-(candle_ts+timedelta(minutes=5))).total_seconds()>settings.stale_feed_seconds*3: return
+    spread=symbol_spread_bps.get(symbol)
+    if spread is not None and spread>settings.max_spread_bps: return
     frame=builder.frame(symbol,5)
     if frame.empty: return
     try:
@@ -210,5 +214,5 @@ async def ready():
 async def status():
     age=(datetime.now(IST)-datetime.fromisoformat(state["last_tick"])).total_seconds() if state["last_tick"] else None
     return {**state,"feed_age_seconds":age,"feed_stale":age is None or age>settings.stale_feed_seconds,
-      "candle_state":builder.snapshot(),"active_signal_lifecycles":len(trade_manager.active),
+      "candle_state":builder.snapshot(),"active_signal_lifecycles":len(trade_manager.active),"spread_bps":symbol_spread_bps,
       "signal_only":True,"orders_enabled":False}
