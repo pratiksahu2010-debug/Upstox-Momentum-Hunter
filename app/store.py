@@ -1,42 +1,25 @@
 from __future__ import annotations
 import asyncpg,json
+from pathlib import Path
 from app.config import settings
 
 class Store:
     def __init__(self): self.pool=None
     async def connect(self):
-        if not settings.database_url: return
-        dsn=settings.database_url.replace("postgres://","postgresql://",1)
-        self.pool=await asyncpg.create_pool(dsn,min_size=1,max_size=5,command_timeout=10,ssl="require")
-        async with self.pool.acquire() as c:
-            await c.execute("""
-            CREATE TABLE IF NOT EXISTS signals(
-              id BIGSERIAL PRIMARY KEY,symbol TEXT NOT NULL,direction TEXT NOT NULL,
-              candle_ts TIMESTAMPTZ NOT NULL,score DOUBLE PRECISION NOT NULL,payload JSONB NOT NULL,
-              created_at TIMESTAMPTZ NOT NULL DEFAULT now(),UNIQUE(symbol,direction,candle_ts));
-            CREATE INDEX IF NOT EXISTS ix_signals_created ON signals(created_at DESC);
-            CREATE TABLE IF NOT EXISTS telegram_outbox(
-              id BIGSERIAL PRIMARY KEY,signal_id BIGINT NOT NULL UNIQUE REFERENCES signals(id),
-              message TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',
-              attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-              claimed_at TIMESTAMPTZ,last_error TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),sent_at TIMESTAMPTZ);
-            ALTER TABLE telegram_outbox ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
-            CREATE INDEX IF NOT EXISTS ix_outbox_pending ON telegram_outbox(status,next_attempt_at);
-            CREATE TABLE IF NOT EXISTS feed_events(
-              id BIGSERIAL PRIMARY KEY,event_type TEXT NOT NULL,payload JSONB NOT NULL,
-              created_at TIMESTAMPTZ NOT NULL DEFAULT now());
-            CREATE TABLE IF NOT EXISTS candles(
-              id BIGSERIAL PRIMARY KEY,symbol TEXT NOT NULL,timeframe SMALLINT NOT NULL CHECK(timeframe IN (1,5)),
-              candle_ts TIMESTAMPTZ NOT NULL,open DOUBLE PRECISION NOT NULL,high DOUBLE PRECISION NOT NULL,
-              low DOUBLE PRECISION NOT NULL,close DOUBLE PRECISION NOT NULL,volume DOUBLE PRECISION NOT NULL,
-              delta_volume DOUBLE PRECISION NOT NULL,tick_count INTEGER NOT NULL,
-              UNIQUE(symbol,timeframe,candle_ts));
-            CREATE INDEX IF NOT EXISTS ix_candles_symbol_time ON candles(symbol,timeframe,candle_ts DESC);
-            CREATE TABLE IF NOT EXISTS virtual_trades(
-              symbol TEXT NOT NULL,direction TEXT NOT NULL CHECK(direction IN ('LONG','SHORT')),
-              payload JSONB NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-              PRIMARY KEY(symbol,direction));
-            """)
+        if not settings.database_url:
+            return
+        dsn = settings.database_url.replace('postgres://', 'postgresql://', 1)
+        self.pool = await asyncpg.create_pool(dsn, min_size=1, max_size=5, command_timeout=10, ssl='require')
+        migration_dir = Path(__file__).resolve().parent.parent / 'migrations'
+        async with self.pool.acquire() as conn:
+            await conn.execute('CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())')
+            for path in sorted(migration_dir.glob('[0-9][0-9][0-9]_*.sql')):
+                applied = await conn.fetchval('SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)', path.name)
+                if applied:
+                    continue
+                async with conn.transaction():
+                    await conn.execute(path.read_text(encoding='utf-8'))
+                    await conn.execute('INSERT INTO schema_migrations(version) VALUES($1)', path.name)
     async def save_signal(self,s,message):
         if not self.pool: return True
         async with self.pool.acquire() as c:
