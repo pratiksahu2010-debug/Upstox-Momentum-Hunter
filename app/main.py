@@ -19,7 +19,8 @@ state={"ready":False,"stream_connected":False,"last_tick":None,"last_error":None
  "universe_active":0,"universe_rejected":{},"signals":0,"ticks":0,"backfill_complete":False,
  "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None}
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
-streamer=None; loop=None; key_to_symbol={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
+streamer=None; loop=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
+symbol_cumulative_volume={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
 
 def _walk(obj):
     if isinstance(obj,dict):
@@ -77,9 +78,17 @@ async def _persist_candle(symbol,minutes,candle):
 def _handle_message(message):
     received=datetime.now(IST)
     for key,price,volume,tick_ts,spread in _extract_tick(message):
+        if key in key_to_volume_symbol:
+            volume_symbol=key_to_volume_symbol[key]
+            if volume is not None: symbol_cumulative_volume[volume_symbol]=volume
+            if spread is not None: symbol_spread_bps[volume_symbol]=spread
+            state["last_tick"]=received.isoformat(); state["ticks"]+=1
+            continue
         symbol=key_to_symbol.get(key)
         if not symbol: continue
         ts=_tick_datetime(tick_ts,received)
+        if symbol_kind.get(symbol)=="INDEX":
+            volume=symbol_cumulative_volume.get(symbol)
         previous=symbol_last_tick.get(symbol)
         signature=(ts,price,volume)
         if previous and (ts<previous[0] or signature==previous): continue
@@ -186,6 +195,8 @@ async def _market_loop():
         instruments=instruments[:settings.max_subscriptions]
         state["universe_active"]=len(instruments); state["universe_rejected"]=rejected
         key_to_symbol.update({x["instrument_key"]:x["symbol"] for x in instruments})
+        key_to_volume_symbol.update({x["volume_key"]:x["symbol"] for x in instruments if x.get("volume_key")})
+        symbol_kind.update({x["symbol"]:x["kind"] for x in instruments})
         semaphore=asyncio.Semaphore(8); rate_lock=asyncio.Lock(); next_request=[0.0]; ready=[]
         async def limited_backfill(key,interval):
             async with semaphore:
@@ -200,6 +211,16 @@ async def _market_loop():
                 rows5,rows1=await asyncio.gather(
                     limited_backfill(item["instrument_key"],"5"),
                     limited_backfill(item["instrument_key"],"1"))
+                if item.get("volume_key"):
+                    vrows5,vrows1=await asyncio.gather(
+                        limited_backfill(item["volume_key"],"5"),
+                        limited_backfill(item["volume_key"],"1"))
+                    def with_proxy_volume(price_rows,volume_rows):
+                        volumes={str(row[0]):float(row[5] or 0) for row in volume_rows}
+                        return [[*row[:5],volumes.get(str(row[0]),float(row[5] or 0)),*row[6:]]
+                                for row in price_rows]
+                    rows5=with_proxy_volume(rows5,vrows5)
+                    rows1=with_proxy_volume(rows1,vrows1)
                 builder.seed(item["symbol"],5,rows5)
                 builder.seed(item["symbol"],1,rows1)
                 if len(builder.frame(item["symbol"],5))>=220 and len(builder.frame(item["symbol"],1))>=25:
@@ -214,7 +235,9 @@ async def _market_loop():
         state["backfill_ready"]=len(ready)
         state["backfill_complete"]=bool(ready)
         if not ready: state["last_error"]="No symbols completed the 220-bar historical warm-up; feed held not-ready"
-        await _start_stream([x["instrument_key"] for x in instruments])
+        stream_keys=[x["instrument_key"] for x in instruments]
+        stream_keys.extend(x["volume_key"] for x in instruments if x.get("volume_key"))
+        await _start_stream(stream_keys[:settings.max_subscriptions])
     except Exception as exc:
         state["last_error"]=str(exc); log.exception("Market-data initialization failed")
 
