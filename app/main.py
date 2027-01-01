@@ -23,6 +23,7 @@ builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
 streamer=None; loop=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
 symbol_cumulative_volume={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
 symbol_volume_key={}; refreshing_symbols=set()
+refresh_semaphore=asyncio.Semaphore(4); refresh_rate_lock=asyncio.Lock(); refresh_next_request=[0.0]
 
 def _walk(obj):
     if isinstance(obj,dict):
@@ -110,6 +111,15 @@ def _handle_message(message):
             elif minutes==5:
                 asyncio.create_task(_evaluate_symbol(symbol,candle.start))
 
+async def _limited_refresh_backfill(key,interval):
+    async with refresh_semaphore:
+        async with refresh_rate_lock:
+            now=asyncio.get_running_loop().time()
+            delay=max(0.0,refresh_next_request[0]-now)
+            if delay: await asyncio.sleep(delay)
+            refresh_next_request[0]=asyncio.get_running_loop().time()+0.13
+        return await backfill_symbol(key,settings.upstox_access_token,interval)
+
 async def _refresh_symbol_history(symbol):
     if symbol in refreshing_symbols or not settings.upstox_access_token:
         return
@@ -119,13 +129,13 @@ async def _refresh_symbol_history(symbol):
         if not price_key:
             return
         rows5,rows1=await asyncio.gather(
-            backfill_symbol(price_key,settings.upstox_access_token,'5'),
-            backfill_symbol(price_key,settings.upstox_access_token,'1'))
+            _limited_refresh_backfill(price_key,'5'),
+            _limited_refresh_backfill(price_key,'1'))
         volume_key=symbol_volume_key.get(symbol)
         if volume_key and symbol_kind.get(symbol)=='INDEX':
             v5,v1=await asyncio.gather(
-                backfill_symbol(volume_key,settings.upstox_access_token,'5'),
-                backfill_symbol(volume_key,settings.upstox_access_token,'1'))
+                _limited_refresh_backfill(volume_key,'5'),
+                _limited_refresh_backfill(volume_key,'1'))
             def merge_volume(prices,volumes):
                 lookup={str(row[0]):float(row[5] or 0) for row in volumes}
                 return [[*row[:5],lookup.get(str(row[0]),float(row[5] or 0)),*row[6:]] for row in prices]
