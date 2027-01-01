@@ -75,15 +75,19 @@ class Store:
                 row = await c.fetchrow(
                     'INSERT INTO feed_events(event_type,payload) VALUES($1,$2::jsonb) RETURNING id',
                     event_type, json.dumps(payload))
+                opened_at=payload.get("opened_at")
+                if isinstance(opened_at,str):
+                    opened_at=__import__("datetime").datetime.fromisoformat(opened_at)
                 trade = await c.fetchrow("""SELECT id FROM trades
-                    WHERE symbol=$1 AND direction=$2 AND status IN ('OPEN','PARTIAL')
-                    ORDER BY opened_at DESC LIMIT 1 FOR UPDATE""",
-                    payload.get("symbol"),payload.get("direction"))
+                    WHERE symbol=$1 AND direction=$2 AND opened_at=$3
+                    AND status IN ('OPEN','PARTIAL') FOR UPDATE""",
+                    payload.get("symbol"),payload.get("direction"),opened_at)
                 if trade:
                     trade_id=trade["id"]
                     exit_price=payload.get("exit_price")
                     closed=event_type in ("STOP_INVALIDATED","TARGET2_REACHED",
-                        "MOMENTUM_DETERIORATION_EXIT","OPPOSITE_SIGNAL_SUPERSEDED")
+                        "MOMENTUM_DETERIORATION_EXIT","OPPOSITE_SIGNAL_SUPERSEDED",
+                        "SAME_DIRECTION_REPLACED")
                     new_status=("CLOSED" if closed else
                         "PARTIAL" if event_type=="TARGET1_PARTIAL_50_BREAKEVEN" else None)
                     await c.execute("""UPDATE trades SET current_stop=COALESCE($2,current_stop),
