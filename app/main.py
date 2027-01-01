@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio,json,logging,time,os,socket
+import pandas as pd
 from contextlib import asynccontextmanager
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
@@ -165,19 +166,20 @@ async def _send_lifecycle(trade,event):
           f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
           f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
     await _persist_trade_state()
+    notify=event!="TRAILING_STOP_UPDATED"
     try:
-        queued=await store.save_lifecycle_event(event,payload,text)
-        if not queued:
+        queued=await store.save_lifecycle_event(event,payload,text if notify else "")
+        if not queued and notify:
             sent=await send_telegram(text)
             if sent: state["alerts_sent"]+=1
     except Exception as exc:
         state["database_connected"]=False; state["database_error"]=str(exc)
         log.exception("Lifecycle outbox persistence failed; attempting direct alert")
-        try:
-            sent=await send_telegram(text)
-            if sent: state["alerts_sent"]+=1
-        except Exception:
-            log.exception("trade lifecycle alert failed")
+        if notify:
+            try:
+                sent=await send_telegram(text)
+                if sent: state["alerts_sent"]+=1
+            except Exception: log.exception("trade lifecycle alert failed")
 
 async def _evaluate_symbol(symbol,candle_ts):
     now=datetime.now(IST)
@@ -227,8 +229,15 @@ async def _evaluate_symbol(symbol,candle_ts):
                         rejection="SIGNAL_COOLDOWN_ACTIVE"; signal=None
                     else:
                         message=format_signal(signal)
-                        inserted=await store.save_signal(signal,message)
-                        state["database_connected"]=bool(store.pool); state["database_error"]=None
+                        try:
+                            inserted=await store.save_signal(signal,message)
+                            state["database_connected"]=bool(store.pool); state["database_error"]=None
+                        except Exception as db_exc:
+                            state["database_connected"]=False; state["database_error"]=str(db_exc)
+                            await store.record_health("database","SIGNAL_PERSISTENCE_FAILED",str(db_exc),"ERROR",symbol)
+                            inserted=True
+                            sent=await send_telegram(message)
+                            if sent: state["alerts_sent"]+=1
                         if not inserted:
                             rejection="DUPLICATE_SIGNAL_ALREADY_RECORDED"; signal=None
                         else:
@@ -306,6 +315,18 @@ async def _outbox_loop():
                 state["database_connected"]=False; state["database_error"]=str(db_exc)
                 log.exception("Could not persist Telegram retry state")
             log.warning("Telegram outbox retry scheduled: %s",exc)
+
+async def _daily_report_loop():
+    while True:
+        try:
+            now=datetime.now(IST)
+            if now.weekday()<5 and now.time()>=datetime.strptime(settings.market_close,"%H:%M").time():
+                await store.refresh_daily_stats(now.date())
+        except Exception as exc:
+            log.exception("Daily analytics refresh failed")
+            try: await store.record_health("analytics","DAILY_REPORT_FAILED",str(exc),"ERROR")
+            except Exception: pass
+        await asyncio.sleep(300)
 
 async def _market_loop():
     try:
@@ -388,6 +409,7 @@ async def lifespan(app:FastAPI):
         state["database_error"]=str(exc)
         log.exception("Could not restore virtual trade lifecycle state")
     outbox_task=asyncio.create_task(_outbox_loop()) if store.pool and settings.telegram_bot_token and settings.telegram_chat_id else None
+    daily_task=asyncio.create_task(_daily_report_loop()) if store.pool else None
     if not settings.enable_market_stream: state["last_error"]="Market stream disabled by configuration"
     state["ready"]=True
     yield
@@ -395,7 +417,7 @@ async def lifespan(app:FastAPI):
     if streamer:
         try: streamer.disconnect()
         except Exception: pass
-    for background in (task,outbox_task):
+    for background in (task,outbox_task,daily_task):
         if background:
             background.cancel()
             try: await background
@@ -430,6 +452,11 @@ async def ready():
             "stream_connected":state["stream_connected"],"backfill_complete":state["backfill_complete"],
             "backfill_ready":state["backfill_ready"],"universe_active":state["universe_active"],
             "last_error":state["last_error"]}
+@app.get("/analytics")
+async def analytics():
+    return {"summary":await store.analytics_summary(),"daily":await store.daily_stats(30),
+            "signal_only":True,"broker_confirmed_fills":False}
+
 @app.get("/status")
 async def status():
     age=(datetime.now(IST)-datetime.fromisoformat(state["last_price_tick"])).total_seconds() if state["last_price_tick"] else None
