@@ -131,13 +131,16 @@ class Store:
         if success:
             await self.pool.execute("""UPDATE telegram_outbox SET status='sent',attempts=$2,
               sent_at=now(),last_attempt_at=now(),last_error=NULL WHERE id=$1""",item["id"],attempts)
-            await self.record_health("telegram","DELIVERED",f"Outbox item {item['id']} delivered")
+            try: await self.record_health("telegram","DELIVERED",f"Outbox item {item['id']} delivered")
+            except Exception: pass
         elif attempts >= 10:
             await self.pool.execute("""UPDATE telegram_outbox SET status='failed',attempts=$2,
               failed_at=now(),last_attempt_at=now(),last_error=$3 WHERE id=$1""",
               item["id"],attempts,str(error)[:1000])
-            await self.record_health("telegram","DELIVERY_FAILED",str(error),"ERROR",
-                                     payload={"outbox_id":item["id"],"attempts":attempts})
+            try:
+                await self.record_health("telegram","DELIVERY_FAILED",str(error),"ERROR",
+                                         payload={"outbox_id":item["id"],"attempts":attempts})
+            except Exception: pass
         else:
             delay=min(300,2**min(attempts,8))
             await self.pool.execute("""UPDATE telegram_outbox SET status='retry',attempts=$2,
@@ -173,7 +176,7 @@ class Store:
           ON CONFLICT(symbol) DO UPDATE SET instrument_key=COALESCE(EXCLUDED.instrument_key,symbol_status.instrument_key),
            active=EXCLUDED.active,last_evaluated_at=EXCLUDED.last_evaluated_at,
            last_candle_at=EXCLUDED.last_candle_at,last_price=EXCLUDED.last_price,
-           last_signal_direction=EXCLUDED.last_signal_direction,last_quality_score=EXCLUDED.last_quality_score,
+           last_signal_direction=COALESCE(EXCLUDED.last_signal_direction,symbol_status.last_signal_direction),last_quality_score=COALESCE(EXCLUDED.last_quality_score,symbol_status.last_quality_score),
            last_rejection_reason=EXCLUDED.last_rejection_reason,feed_status=EXCLUDED.feed_status,
            status_payload=EXCLUDED.status_payload,updated_at=now()""",
           symbol,values.get("instrument_key"),values.get("active",True),
@@ -190,8 +193,13 @@ class Store:
 
     async def start_run(self, instance_id, payload=None):
         if not self.pool: return None
-        return await self.pool.fetchval("""INSERT INTO bot_runs(instance_id,startup_payload)
-          VALUES($1,$2::jsonb) RETURNING id""",instance_id,json.dumps(payload or {},default=str))
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                await c.execute("""UPDATE bot_runs SET status='CRASHED',stopped_at=now(),
+                    stop_reason='process restarted without graceful shutdown'
+                    WHERE status='RUNNING' AND stopped_at IS NULL""")
+                return await c.fetchval("""INSERT INTO bot_runs(instance_id,startup_payload)
+                    VALUES($1,$2::jsonb) RETURNING id""",instance_id,json.dumps(payload or {},default=str))
 
     async def stop_run(self, run_id, reason, payload=None):
         if not self.pool or run_id is None: return
