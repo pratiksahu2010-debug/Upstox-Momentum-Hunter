@@ -1,7 +1,7 @@
 import pandas as pd
 from app.candles import CandleBuilder
 from app.indicators import enrich
-from app.engines import evaluate
+from app.engines import evaluate,rank_opportunity
 from app.backtest import run_backtest,run_ablation_suite
 
 def test_candle_builder_closes_one_minute():
@@ -33,6 +33,8 @@ def test_backtest_returns_metrics_shape():
     c=pd.Series([100+i*.05 for i in range(250)],index=idx)
     d=pd.DataFrame({"open":c,"high":c+0.2,"low":c-0.2,"close":c,
                     "volume":1000.,"delta_volume":0.},index=idx)
+    ranked=rank_opportunity("ABC",d)
+    assert ranked is not None and ranked["symbol"]=="ABC"
     result=run_backtest("ABC",d)
     assert "count" in result and "expectancy_r" in result
     suite=run_ablation_suite("ABC",d)
