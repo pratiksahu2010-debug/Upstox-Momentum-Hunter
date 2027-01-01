@@ -15,7 +15,7 @@ The target repository was empty at the start (GitHub reported repository size 0 
 - `app/indicators.py`: EMA 9/21/20/50/200, Bollinger Bands and width percentile, Keltner Channels, MACD, ATR, ADX/DI, RVOL, Donchian and session VWAP.
 - `app/engines.py`: separate 45/30/25 point groups for momentum discovery, entry structure and trend confirmation; requires completed-candle breakout, structure and risk gates.
 - `app/trade_manager.py`: virtual signal lifecycle only; 50% reference booking at +1R, breakeven protection and EMA9/ATR trailing, target and deterioration events. It never sends broker orders.
-- `app/backtest.py`: next-bar-open replay with configurable fee/slippage assumptions and core expectancy/drawdown metrics.
+- `app/backtest.py`: next-bar-open replay with configurable fee/slippage assumptions, MFE/MAE, expectancy/drawdown and LONG/SHORT metrics; includes A-D ablations (momentum only, momentum+entry, momentum+trend, full hybrid).
 - `app/store.py`: async Neon/PostgreSQL persistence, idempotent signal keys and transactional Telegram outbox with retries.
 - `app/alerts.py`: detailed Telegram signal and management alerts with TradingView link and explicit estimated-CVD disclosure.
 - `app/main.py`: FastAPI lifecycle, one stream manager, /ping, /health, /ready and /status.
@@ -71,11 +71,11 @@ pip install -r requirements.txt pytest
 pytest -q
 ```
 
-GitHub Actions runs the test suite on pushes and pull requests. The included backtest uses next-bar-open entries and cost assumptions; it does not establish profitability. Run it on verified historical data, with identical periods and instruments for all engine ablations, then perform walk-forward and out-of-sample validation. Include brokerage, taxes, slippage, market impact and survivorship/eligibility effects.
+GitHub Actions runs the test suite on pushes and pull requests. The included backtest uses next-bar-open entries, recalculated risk levels and cost assumptions; it reports MFE/MAE, false-breakout proxy, holding duration, target timing and LONG/SHORT splits. The A-D ablation runner compares each engine combination on the same supplied candles. It does not establish profitability. Run it on verified historical data, with identical periods and instruments for all engine ablations, then perform walk-forward and out-of-sample validation. Include brokerage, taxes, slippage, market impact and survivorship/eligibility effects.
 
 ## Remaining production gates
 
-This repository is a substantial first implementation, but it is not honestly possible to certify live production readiness from source inspection alone. Before relying on it, verify a live Upstox V3 message against the SDK callback normalizer, validate 1-minute/5-minute candle boundaries during a market session, test reconnect and stale-feed scenarios, confirm Telegram delivery/retry in Neon, and run historical/out-of-sample performance validation. The signal lifecycle is in-memory and resets on process restart; persist open virtual lifecycle state before using it for long-running audit-grade tracking. The stream's 5-level depth is available in full mode, but spread gating should be verified against actual SDK payload fields before enabling a hard spread veto.
+This repository is a substantial first implementation, but it is not honestly possible to certify live production readiness from source inspection alone. Before relying on it, verify a live Upstox V3 message against the SDK callback normalizer, validate 1-minute/5-minute candle boundaries during a market session, test reconnect and stale-feed scenarios, confirm Telegram delivery/retry in Neon, and run historical/out-of-sample performance validation. The signal lifecycle is in-memory and resets on process restart; persist open virtual lifecycle state before using it for long-running audit-grade tracking. A configurable spread veto (default 30 bps) is applied when bid/ask fields are present in the decoded full-feed payload; validate those fields against a live sample because SDK feed shape may evolve. When no depth quote is present, the spread is unknown and the signal is not rejected by this particular gate.
 
 ## Official references
 
