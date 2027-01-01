@@ -218,7 +218,9 @@ async def _evaluate_symbol(symbol,candle_ts):
                         if age<=900: ranking[item["symbol"]]=item
                     except (TypeError,ValueError): continue
                 ranked=rank_opportunity(symbol,frame)
-                if ranked: ranking[symbol]=ranked
+                if ranked:
+                    ranking[symbol]=ranked
+                    metrics["rank_score"]=ranked["rank_score"]
                 state["active_opportunities"]=sorted(ranking.values(),key=lambda item:item["rank_score"],reverse=True)[:30]
                 signal=evaluate(symbol,frame,settings.min_signal_score,settings.min_relative_volume,
                                 settings.min_rr,settings.max_extension_atr)
