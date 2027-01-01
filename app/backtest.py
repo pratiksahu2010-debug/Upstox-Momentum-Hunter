@@ -13,7 +13,10 @@ def run_backtest(symbol:str,frame:pd.DataFrame,fee_bps:float=10,slippage_bps:flo
             i+=1; continue
         sign=1 if decision.direction=="LONG" else -1
         entry=float(data.iloc[i+1].open)*(1+sign*slippage_bps/10000)
-        stop=decision.stop; risk=abs(entry-stop)
+        stop=decision.stop
+        if sign*(entry-stop)<=0:
+            i+=1; continue
+        risk=abs(entry-stop)
         if risk<=0:
             i+=1; continue
         target1=entry+sign*1.0*risk; target2=entry+sign*2.5*risk
@@ -28,7 +31,8 @@ def run_backtest(symbol:str,frame:pd.DataFrame,fee_bps:float=10,slippage_bps:flo
             stop_hit=(bar.low<=active_stop) if sign>0 else (bar.high>=active_stop)
             target_hit=(bar.high>=target2) if sign>0 else (bar.low<=target2)
             if stop_hit:
-                exit_price=active_stop; reason="BREAKEVEN_STOP" if partial_booked else "STOP"; exit_i=j; break
+                gap_fill=(min(active_stop,float(bar.open)) if sign>0 else max(active_stop,float(bar.open)))
+                exit_price=gap_fill; reason="BREAKEVEN_STOP" if partial_booked else "STOP"; exit_i=j; break
             if target1_i is None and ((bar.high>=target1) if sign>0 else (bar.low<=target1)):
                 target1_i=j; partial_booked=True
             if target_hit:
