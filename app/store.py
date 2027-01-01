@@ -178,7 +178,7 @@ class Store:
                       (severity,component,event_type,message,payload)
                       VALUES('WARNING','telegram','DELIVERY_OUTCOME_UNCERTAIN',
                         'Telegram worker lease expired; automatic resend suppressed',
-                        jsonb_build_object('outbox_id',$1))""",pending["id"])
+                        jsonb_build_object('outbox_id',$1::bigint))""",pending["id"])
                 row=await c.fetchrow("""SELECT id,message,attempts FROM telegram_outbox
                   WHERE status IN ('pending','retry') AND next_attempt_at<=now()
                   ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1""")
