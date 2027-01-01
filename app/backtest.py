@@ -4,11 +4,11 @@ from app.engines import evaluate
 from app.indicators import enrich
 
 def run_backtest(symbol:str,frame:pd.DataFrame,fee_bps:float=10,slippage_bps:float=5,
-                 max_hold_bars:int=48)->dict:
+                 max_hold_bars:int=48,engines=("momentum","entry","trend"))->dict:
     """Next-bar-open cost-adjusted replay; 5m bars; no signal-time lookahead."""
     data=enrich(frame); trades=[]; i=220
     while i<len(data)-1:
-        decision=evaluate(symbol,data.iloc[:i+1],min_score=70,min_rvol=1.5,min_rr=1.5)
+        decision=evaluate(symbol,data.iloc[:i+1],min_score=70,min_rvol=1.5,min_rr=1.5,engines=engines)
         if decision is None: i+=1; continue
         sign=1 if decision.direction=="LONG" else -1
         entry=float(data.iloc[i+1].open)*(1+sign*slippage_bps/10000)
@@ -42,3 +42,14 @@ def run_backtest(symbol:str,frame:pd.DataFrame,fee_bps:float=10,slippage_bps:flo
       "profit_factor":round(float(wins/losses),3) if losses else None,
       "expectancy_r":round(float(t.r_multiple.mean()),4),"max_drawdown_r":round(float(dd.min()),4),
       "average_holding_minutes":round(float(t.bars_held.mean()*5),1)}
+
+def run_ablation_suite(symbol:str,frame:pd.DataFrame,fee_bps:float=10,slippage_bps:float=5)->dict:
+    """Comparable A-D engine ablations over identical bars and execution assumptions."""
+    variants={
+      "A_momentum_only":("momentum",),
+      "B_momentum_plus_entry":("momentum","entry"),
+      "C_momentum_plus_trend":("momentum","trend"),
+      "D_full_hybrid":("momentum","entry","trend"),
+    }
+    return {name:run_backtest(symbol,frame,fee_bps,slippage_bps,48,engines)
+            for name,engines in variants.items()}
