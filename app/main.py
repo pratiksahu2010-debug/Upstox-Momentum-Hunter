@@ -333,6 +333,11 @@ async def _market_loop():
         instruments,rejected=await load_universe(settings.watchlist_limit)
         instruments=instruments[:settings.max_subscriptions]
         state["universe_active"]=len(instruments); state["universe_rejected"]=rejected
+        for rejected_symbol,reject_reason in rejected.items():
+            await store.upsert_symbol_status(rejected_symbol,active=False,feed_status="unresolved_contract",
+                last_rejection_reason="UNRESOLVED_CONTRACT",
+                status_payload={"reason":reject_reason})
+            await store.record_health("universe","UNRESOLVED_CONTRACT",reject_reason,"WARNING",rejected_symbol)
         key_to_symbol.update({x["instrument_key"]:x["symbol"] for x in instruments})
         key_to_volume_symbol.update({x["volume_key"]:x["symbol"] for x in instruments if x.get("volume_key")})
         symbol_volume_key.update({x["symbol"]:x["volume_key"] for x in instruments if x.get("volume_key")})
