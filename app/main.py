@@ -190,8 +190,9 @@ async def _market_loop():
                 builder.seed(item["symbol"],1,rows1)
                 if len(builder.frame(item["symbol"],5))>=220 and len(builder.frame(item["symbol"],1))>=25:
                     ready.append(item["symbol"])
-                else: state["backfill_failed"].append(item["symbol"]+": insufficient completed 1m/5m history")
-                except Exception as exc:
+                else:
+                    state["backfill_failed"].append(item["symbol"]+": insufficient completed 1m/5m history")
+            except Exception as exc:
                 state["backfill_failed"].append(item["symbol"]+": "+str(exc))
                 log.warning("backfill failed %s: %s",item["symbol"],exc)
         if settings.upstox_access_token:
