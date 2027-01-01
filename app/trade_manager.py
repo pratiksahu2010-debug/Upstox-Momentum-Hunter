@@ -16,6 +16,7 @@ class PaperTrade:
     best_price: float = 0.0
     status: str = "OPEN"
     opened_at: str = ""
+    exit_price: float | None = None
 
     def payload(self):
         return asdict(self)
@@ -68,6 +69,7 @@ class TradeManager:
             stopped = candle.low <= trade.stop if long else candle.high >= trade.stop
             if stopped:
                 trade.status = "STOPPED"
+                trade.exit_price = float(trade.stop)
                 events.append((trade, "STOP_INVALIDATED"))
                 del self.active[key]
                 continue
@@ -75,15 +77,20 @@ class TradeManager:
             if reached1 and not trade.target1_booked:
                 trade.target1_booked = True
                 trade.remaining_fraction = 0.5
+                trade.exit_price = float(trade.target1)
                 trade.stop = trade.entry
                 events.append((trade, "TARGET1_PARTIAL_50_BREAKEVEN"))
             trade.best_price = max(trade.best_price, candle.high) if long else min(trade.best_price, candle.low)
             if trade.target1_booked and x.atr > 0:
                 candidate = float(x.ema9 - (1 if long else -1) * 0.8 * x.atr)
-                trade.stop = max(trade.stop, candidate) if long else min(trade.stop, candidate)
+                updated = max(trade.stop, candidate) if long else min(trade.stop, candidate)
+                if (long and updated > trade.stop) or (not long and updated < trade.stop):
+                    trade.stop = updated
+                    events.append((trade, "TRAILING_STOP_UPDATED"))
             reached2 = candle.high >= trade.target2 if long else candle.low <= trade.target2
             if reached2:
                 trade.status = "TARGET2"
+                trade.exit_price = float(trade.target2)
                 events.append((trade, "TARGET2_REACHED"))
                 del self.active[key]
                 continue
@@ -91,6 +98,7 @@ class TradeManager:
                 candle.close > x.vwap and candle.close > x.ema9)
             if failed:
                 trade.status = "MOMENTUM_EXIT"
+                trade.exit_price = float(candle.close)
                 events.append((trade, "MOMENTUM_DETERIORATION_EXIT"))
                 del self.active[key]
         return events
