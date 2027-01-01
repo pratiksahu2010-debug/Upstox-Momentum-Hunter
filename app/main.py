@@ -68,6 +68,12 @@ def _tick_datetime(value,received):
 def _on_message(message):
     if loop and not loop.is_closed(): loop.call_soon_threadsafe(_handle_message,message)
 
+async def _persist_candle(symbol,minutes,candle):
+    try: await store.save_candle(symbol,minutes,candle)
+    except Exception as exc:
+        state["database_connected"]=False; state["database_error"]=str(exc)
+        log.exception("Candle persistence failed for %s/%sm",symbol,minutes)
+
 def _handle_message(message):
     received=datetime.now(IST)
     for key,price,volume,tick_ts,spread in _extract_tick(message):
@@ -80,6 +86,7 @@ def _handle_message(message):
         if spread is not None: symbol_spread_bps[symbol]=spread
         state["last_tick"]=received.isoformat(); state["ticks"]+=1
         for minutes,candle in builder.on_tick(symbol,price,volume,ts):
+            asyncio.create_task(_persist_candle(symbol,minutes,candle))
             if minutes==1:
                 for trade,event in trade_manager.on_bar(symbol,candle,builder.frame(symbol,1)):
                     asyncio.create_task(_send_lifecycle(trade,event))
@@ -87,6 +94,12 @@ def _handle_message(message):
                 asyncio.create_task(_evaluate_symbol(symbol,candle.start))
 
 async def _send_lifecycle(trade,event):
+    try:
+        await store.save_event(event,{"symbol":trade.symbol,"direction":trade.direction,
+          "entry":trade.entry,"stop":trade.stop,"remaining_fraction":trade.remaining_fraction})
+    except Exception as exc:
+        state["database_connected"]=False; state["database_error"]=str(exc)
+        log.exception("Lifecycle event persistence failed")
     text=(f"📊 SIGNAL MANAGEMENT — {event}\nSymbol: {trade.symbol}\nDirection: {trade.direction}\n"
           f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
           f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
