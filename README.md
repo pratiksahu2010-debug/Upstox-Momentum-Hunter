@@ -24,7 +24,7 @@ The target repository was empty at the start (GitHub reported repository size 0 
 
 Neon PostgreSQL is the durable system of record. The runtime keeps WebSocket ticks in memory and does not write individual ticks to the database. It persists completed candles, accepted signals, per-symbol completed 5-minute evaluations, trade lifecycle events, delivery outcomes and operational events.
 
-The versioned migrations add these data areas:
+The versioned migrations add these data areas. Migration 008 adds reference R-multiple and directional outcome fields to the daily report:
 
 | Table | Stored information |
 | --- | --- |
@@ -45,6 +45,8 @@ Every completed 5-minute symbol evaluation is stored, including insufficient-his
 Telegram delivery is transactional with signal/lifecycle persistence. Failed sends retry with bounded exponential backoff and become `failed` after 10 attempts. If a worker lease expires while a message is in `sending`, the row becomes `uncertain` and is not automatically resent: Telegram does not provide an idempotency key, so blindly retrying could duplicate an alert. Reconcile uncertain rows manually before re-queuing.
 
 Daily summaries are refreshed automatically after the configured market close on weekdays. They include CALL/LONG and PUT/SHORT wins/losses, average reference R, holding time, exit categories and accepted-signal quality-score buckets. Reference R is calculated from the virtual entry/stop/exit assumptions, including the 50% target-one partial; it is not broker P&L and does not include actual fills or charges. Inspect the latest counts and daily history at `/analytics`; `/status` includes a compact database summary. Database migration versions are tracked in `schema_migrations` and applied in order at startup.
+
+Active virtual lifecycles are recovered from the normalized `trades` ledger if a restart happens between signal commit and the separate snapshot write; stored stop and partial-profit state are reconciled against that ledger. `virtual_trades` remains the fast snapshot cache, not the sole recovery source.
 
 ## Safety
 
@@ -97,7 +99,7 @@ pip install -r requirements.txt pytest
 pytest -q
 ```
 
-GitHub Actions runs the test suite on pushes and pull requests. The included backtest uses next-bar-open entries, recalculated risk levels and cost assumptions; it reports MFE/MAE, false-breakout proxy, holding duration, target timing and LONG/SHORT splits. The A-D ablation runner compares each engine combination on the same supplied candles. It does not establish profitability. Run it on verified historical data, with identical periods and instruments for all engine ablations, then perform walk-forward and out-of-sample validation. Include brokerage, taxes, slippage, market impact and survivorship/eligibility effects.
+GitHub Actions runs the test suite on pushes and pull requests, including a PostgreSQL 16 integration service that applies the complete migration chain and exercises signal, trade lifecycle, recovery and daily-stat persistence. The included backtest uses next-bar-open entries, recalculated risk levels and cost assumptions; it reports MFE/MAE, false-breakout proxy, holding duration, target timing and LONG/SHORT splits. The A-D ablation runner compares each engine combination on the same supplied candles. It does not establish profitability. Run it on verified historical data, with identical periods and instruments for all engine ablations, then perform walk-forward and out-of-sample validation. Include brokerage, taxes, slippage, market impact and survivorship/eligibility effects.
 
 ## Remaining production gates
 
