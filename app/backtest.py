@@ -16,7 +16,7 @@ def run_backtest(symbol:str,frame:pd.DataFrame,fee_bps:float=10,slippage_bps:flo
         stop=decision.stop; risk=abs(entry-stop)
         if risk<=0:
             i+=1; continue
-        target1=entry+sign*1.5*risk; target2=entry+sign*2.5*risk
+        target1=entry+sign*1.0*risk; target2=entry+sign*2.5*risk
         exit_price=None; reason="DATA_END"; exit_i=min(len(data)-1,i+max_hold_bars)
         mfe=0.0; mae=0.0; target1_i=None
         for j in range(i+1,exit_i+1):
