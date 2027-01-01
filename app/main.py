@@ -81,8 +81,9 @@ def _handle_message(message):
         if not symbol: continue
         ts=_tick_datetime(tick_ts,received)
         previous=symbol_last_tick.get(symbol)
-        if previous and ts<=previous: continue
-        symbol_last_tick[symbol]=ts
+        signature=(ts,price,volume)
+        if previous and (ts<previous[0] or signature==previous): continue
+        symbol_last_tick[symbol]=signature
         if spread is not None: symbol_spread_bps[symbol]=spread
         state["last_tick"]=received.isoformat(); state["ticks"]+=1
         for minutes,candle in builder.on_tick(symbol,price,volume,ts):
