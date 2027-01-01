@@ -42,7 +42,7 @@ def _extract_tick(message):
                 if not isinstance(node,dict): continue
                 if isinstance(node.get("ltpc"),dict): ltpc=node["ltpc"]
                 if volume is None and node.get("vtt") is not None: volume=node["vtt"]
-                if node.get("bidP") is not None and node.get("askP") is not None:
+                if bid is None and ask is None and node.get("bidP") is not None and node.get("askP") is not None:
                     bid=node["bidP"]; ask=node["askP"]
             if ltpc and ltpc.get("ltp") is not None:
                 spread=((float(ask)-float(bid))/((float(ask)+float(bid))/2)*10000
