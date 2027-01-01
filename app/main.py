@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio,json,logging,time
+import asyncio,json,logging,time,os,socket
 from contextlib import asynccontextmanager
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
@@ -12,6 +12,7 @@ from app.alerts import send_telegram,format_signal
 from app.store import Store
 from app.backfill import backfill_symbol
 from app.trade_manager import TradeManager
+from app.indicators import enrich
 
 logging.basicConfig(level=settings.log_level.upper(),format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log=logging.getLogger("momentum-hunter"); IST=ZoneInfo("Asia/Kolkata")
@@ -20,7 +21,7 @@ state={"ready":False,"stream_connected":False,"last_tick":None,"last_price_tick"
  "backfill_ready":0,"backfill_failed":[],"alerts_sent":0,"database_connected":False,"database_error":None,
  "active_opportunities":[],"readiness_reason":"starting"}
 builder=CandleBuilder(); store=Store(); trade_manager=TradeManager()
-streamer=None; loop=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
+streamer=None; loop=None; run_id=None; key_to_symbol={}; key_to_volume_symbol={}; symbol_kind={}
 symbol_cumulative_volume={}; symbol_last_tick={}; symbol_spread_bps={}; last_alert={}
 symbol_volume_key={}; refreshing_symbols=set()
 refresh_semaphore=asyncio.Semaphore(4); refresh_rate_lock=asyncio.Lock(); refresh_next_request=[0.0]
@@ -158,7 +159,8 @@ async def _persist_trade_state():
 async def _send_lifecycle(trade,event):
     payload={"symbol":trade.symbol,"direction":trade.direction,"entry":trade.entry,
              "stop":trade.stop,"remaining_fraction":trade.remaining_fraction,
-             "status":trade.status,"opened_at":trade.opened_at}
+             "status":trade.status,"opened_at":trade.opened_at,
+             "exit_price":getattr(trade,"exit_price",None)}
     text=(f"📊 SIGNAL MANAGEMENT — {event}\nSymbol: {trade.symbol}\nDirection: {trade.direction}\n"
           f"Reference entry: {trade.entry:.2f}\nUpdated stop: {trade.stop:.2f}\n"
           f"Remaining reference fraction: {trade.remaining_fraction:.0%}\nSignal-only: no broker action taken.")
@@ -179,45 +181,80 @@ async def _send_lifecycle(trade,event):
 
 async def _evaluate_symbol(symbol,candle_ts):
     now=datetime.now(IST)
-    if now.time()<datetime.strptime(settings.market_open,"%H:%M").time() or now.time()>datetime.strptime(settings.market_close,"%H:%M").time(): return
-    if (now-(candle_ts+timedelta(minutes=5))).total_seconds()>settings.stale_feed_seconds*3: return
-    spread=symbol_spread_bps.get(symbol)
-    if spread is not None and spread>settings.max_spread_bps: return
     frame=builder.frame(symbol,5)
-    if frame.empty: return
+    rejection=None; signal=None; metrics={}
     try:
-        ranking={}
-        for item in state["active_opportunities"]:
+        if frame.empty:
+            rejection="NO_COMPLETED_CANDLE_HISTORY"
+        else:
             try:
-                age=(now-datetime.fromisoformat(item["timestamp"])).total_seconds()
-                if age<=900: ranking[item["symbol"]]=item
-            except (TypeError,ValueError): continue
-        ranked=rank_opportunity(symbol,frame)
-        if ranked: ranking[symbol]=ranked
-        state["active_opportunities"]=sorted(ranking.values(),key=lambda item:item["rank_score"],reverse=True)[:30]
-        signal=evaluate(symbol,frame,settings.min_signal_score,settings.min_relative_volume,
-                        settings.min_rr,settings.max_extension_atr)
-        if not signal: return
-        key=(signal.symbol,signal.direction)
-        if key in last_alert and time.time()-last_alert[key]<settings.signal_cooldown_minutes*60: return
-        message=format_signal(signal)
-        try:
-            inserted=await store.save_signal(signal,message)
-            state["database_connected"]=bool(store.pool); state["database_error"]=None
-        except Exception as db_exc:
-            state["database_connected"]=False; state["database_error"]=str(db_exc)
-            log.exception("Signal persistence failed; continuing signal-only alert path")
-            inserted=True
-        if not inserted: return
-        if not store.pool or not state["database_connected"]:
-            sent=await send_telegram(message)
-            if sent: state["alerts_sent"]+=1
-        for old_trade, event in trade_manager.register(signal):
-            asyncio.create_task(_send_lifecycle(old_trade,event))
-        await _persist_trade_state()
-        last_alert[key]=time.time(); state["signals"]+=1
-        log.info("signal %s %s score=%.1f",signal.symbol,signal.direction,signal.score)
-    except Exception: log.exception("signal evaluation failed for %s",symbol)
+                if len(frame)>=2:
+                    d=enrich(frame); x=d.iloc[-1]
+                    for key in ("close","atr","rvol","adx","vwap","ema9","ema21","macd_hist","di_plus","di_minus"):
+                        value=x.get(key)
+                        if value is not None and not pd.isna(value): metrics[key]=float(value)
+                    metrics["market_regime"]="TRENDING" if metrics.get("adx",0)>=20 else "RANGE_OR_WEAK_TREND"
+                    metrics["candle_ticks"]=int(frame.iloc[-1].get("ticks",0))
+            except Exception as metric_exc: metrics={"metric_error":str(metric_exc)[:300]}
+            if now.time()<datetime.strptime(settings.market_open,"%H:%M").time() or now.time()>datetime.strptime(settings.market_close,"%H:%M").time():
+                rejection="OUTSIDE_CONFIGURED_MARKET_SESSION"
+            elif (now-(candle_ts+timedelta(minutes=5))).total_seconds()>settings.stale_feed_seconds*3:
+                rejection="STALE_COMPLETED_CANDLE"
+            elif symbol_spread_bps.get(symbol) is not None and symbol_spread_bps[symbol]>settings.max_spread_bps:
+                rejection="SPREAD_ABOVE_LIMIT"
+            elif len(frame)<220: rejection="INSUFFICIENT_INDICATOR_WARMUP"
+            else:
+                ranking={}
+                for item in state["active_opportunities"]:
+                    try:
+                        age=(now-datetime.fromisoformat(item["timestamp"])).total_seconds()
+                        if age<=900: ranking[item["symbol"]]=item
+                    except (TypeError,ValueError): continue
+                ranked=rank_opportunity(symbol,frame)
+                if ranked: ranking[symbol]=ranked
+                state["active_opportunities"]=sorted(ranking.values(),key=lambda item:item["rank_score"],reverse=True)[:30]
+                signal=evaluate(symbol,frame,settings.min_signal_score,settings.min_relative_volume,
+                                settings.min_rr,settings.max_extension_atr)
+                if signal is None: rejection="NO_SETUP_OR_SIGNAL_FILTERS_NOT_MET"
+                else:
+                    metrics.update({"quality_score":signal.score,"adx":signal.adx,"rvol":signal.rvol,
+                        "atr":signal.atr,"direction":signal.direction,"setup":signal.setup,
+                        "entry":signal.entry,"stop":signal.stop,"target1":signal.target1,
+                        "target2":signal.target2,"rr":signal.rr,
+                        "market_regime":"TRENDING" if signal.adx>=20 else "RANGE_OR_WEAK_TREND"})
+                    key=(signal.symbol,signal.direction)
+                    if key in last_alert and time.time()-last_alert[key]<settings.signal_cooldown_minutes*60:
+                        rejection="SIGNAL_COOLDOWN_ACTIVE"; signal=None
+                    else:
+                        message=format_signal(signal)
+                        inserted=await store.save_signal(signal,message)
+                        state["database_connected"]=bool(store.pool); state["database_error"]=None
+                        if not inserted:
+                            rejection="DUPLICATE_SIGNAL_ALREADY_RECORDED"; signal=None
+                        else:
+                            for old_trade,event in trade_manager.register(signal):
+                                asyncio.create_task(_send_lifecycle(old_trade,event))
+                            await _persist_trade_state()
+                            last_alert[key]=time.time(); state["signals"]+=1
+                            if not store.pool:
+                                sent=await send_telegram(message)
+                                if sent: state["alerts_sent"]+=1
+                            log.info("signal %s %s score=%.1f",signal.symbol,signal.direction,signal.score)
+        await store.save_evaluation(symbol,candle_ts,accepted=signal is not None,
+            direction=signal.direction if signal else None,
+            quality_score=signal.score if signal else metrics.get("quality_score"),
+            rejection_reason=None if signal else rejection,metrics=metrics)
+        await store.upsert_symbol_status(symbol,last_evaluated_at=now,last_candle_at=candle_ts,
+            last_price=metrics.get("close"),last_signal_direction=signal.direction if signal else None,
+            last_quality_score=signal.score if signal else metrics.get("quality_score"),
+            last_rejection_reason=None if signal else rejection,feed_status="active",
+            status_payload={"spread_bps":symbol_spread_bps.get(symbol),"metrics":metrics})
+    except Exception as exc:
+        state["last_error"]=str(exc)
+        log.exception("signal evaluation failed for %s",symbol)
+        try: await store.record_health("evaluation","SYMBOL_EVALUATION_ERROR",str(exc),"ERROR",symbol,
+                                       {"candle_ts":str(candle_ts)})
+        except Exception: log.exception("Could not persist evaluation error")
 
 async def _start_stream(instruments):
     global streamer,loop
@@ -229,9 +266,18 @@ async def _start_stream(instruments):
         api=upstox_client.ApiClient(cfg)
         streamer=upstox_client.MarketDataStreamerV3(api,instruments,settings.subscription_mode)
         streamer.on("message",_on_message)
-        streamer.on("open",lambda *_: state.update(stream_connected=True,last_error=None))
-        streamer.on("close",lambda *_: state.update(stream_connected=False))
-        streamer.on("error",lambda e: state.update(last_error=str(e),stream_connected=False))
+        def on_stream_open(*_):
+            state.update(stream_connected=True,last_error=None)
+            asyncio.run_coroutine_threadsafe(store.record_health("upstox_stream","CONNECTED","Market data stream connected"),loop)
+        def on_stream_close(*_):
+            state.update(stream_connected=False)
+            asyncio.run_coroutine_threadsafe(store.record_health("upstox_stream","DISCONNECTED","Market data stream closed","WARNING"),loop)
+        def on_stream_error(error):
+            state.update(last_error=str(error),stream_connected=False)
+            asyncio.run_coroutine_threadsafe(store.record_health("upstox_stream","STREAM_ERROR",str(error),"ERROR"),loop)
+        streamer.on("open",on_stream_open)
+        streamer.on("close",on_stream_close)
+        streamer.on("error",on_stream_error)
         streamer.auto_reconnect(True,1,10)
         loop=asyncio.get_running_loop()
         await asyncio.to_thread(streamer.connect)
@@ -296,12 +342,19 @@ async def _market_loop():
                     rows1=with_proxy_volume(rows1,vrows1)
                 builder.seed(item["symbol"],5,rows5)
                 builder.seed(item["symbol"],1,rows1)
+                await store.upsert_symbol_status(item["symbol"],instrument_key=item["instrument_key"],
+                    active=True,feed_status="warmed",status_payload={"history_5m":len(builder.frame(item["symbol"],5)),
+                    "history_1m":len(builder.frame(item["symbol"],1))})
                 if len(builder.frame(item["symbol"],5))>=220 and len(builder.frame(item["symbol"],1))>=25:
                     ready.append(item["symbol"])
                 else:
                     state["backfill_failed"].append(item["symbol"]+": insufficient completed 1m/5m history")
             except Exception as exc:
                 state["backfill_failed"].append(item["symbol"]+": "+str(exc))
+                await store.upsert_symbol_status(item["symbol"],instrument_key=item.get("instrument_key"),
+                    active=False,feed_status="backfill_failed",last_rejection_reason="HISTORICAL_BACKFILL_FAILED",
+                    status_payload={"error":str(exc)[:500]})
+                await store.record_health("backfill","HISTORY_BACKFILL_FAILED",str(exc),"ERROR",item["symbol"])
                 log.warning("backfill failed %s: %s",item["symbol"],exc)
         if settings.upstox_access_token:
             await asyncio.gather(*(warm(x) for x in instruments))
@@ -322,6 +375,12 @@ async def lifespan(app:FastAPI):
     except Exception as exc:
         state["database_error"]=str(exc); state["database_connected"]=False
         log.exception("Database unavailable; market-data processing will continue without persistence")
+    global run_id
+    instance_id=f"{socket.gethostname()}:{os.getpid()}"
+    try:
+        run_id=await store.start_run(instance_id,{"signal_only":True,"orders_enabled":False})
+        await store.record_health("runtime","BOT_STARTED","Bot process started",payload={"instance_id":instance_id})
+    except Exception: log.exception("Could not record bot startup")
     task=asyncio.create_task(_market_loop()) if settings.enable_market_stream else None
     try:
         trade_manager.restore(await store.load_trade_snapshot())
@@ -341,6 +400,10 @@ async def lifespan(app:FastAPI):
             background.cancel()
             try: await background
             except asyncio.CancelledError: pass
+    try:
+        await store.record_health("runtime","BOT_STOPPING","Bot process stopping")
+        await store.stop_run(run_id,"application_shutdown",{"signals":state["signals"],"ticks":state["ticks"]})
+    except Exception: log.exception("Could not persist shutdown record")
     await store.close()
 
 app=FastAPI(title="Upstox Momentum Hunter",version="1.2.0",lifespan=lifespan)
@@ -374,4 +437,5 @@ async def status():
       "candle_state":builder.snapshot(),"active_signal_lifecycles":len(trade_manager.active),
       "history_refreshing":sorted(refreshing_symbols),"spread_bps":symbol_spread_bps,
       "database_connected":state["database_connected"],"database_error":state["database_error"],
+      "analytics":await store.analytics_summary(),
       "signal_only":True,"orders_enabled":False}
