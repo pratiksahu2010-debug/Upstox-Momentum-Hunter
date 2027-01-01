@@ -96,7 +96,7 @@ class Store:
                         VALUES($1,$2,$3,$4,$5,$6::jsonb)""",trade_id,event_type,
                         payload.get("exit_price") or payload.get("entry"),payload.get("stop"),
                         payload.get("remaining_fraction"),json.dumps(payload))
-                if settings.telegram_bot_token and settings.telegram_chat_id:
+                if message and settings.telegram_bot_token and settings.telegram_chat_id:
                     await c.execute(
                         'INSERT INTO telegram_outbox(event_id,message) VALUES($1,$2)',
                         row['id'], message)
@@ -109,24 +109,36 @@ class Store:
         if not self.pool: return None
         async with self.pool.acquire() as c:
             async with c.transaction():
+                # Telegram has no idempotency key. A process crash after the API accepted
+                # a message but before the DB commit is therefore an uncertain outcome.
+                # Do not blindly resend it and create a duplicate alert.
+                await c.execute("""UPDATE telegram_outbox SET status='uncertain',
+                  last_error='Worker lease expired while sending; delivery outcome unknown'
+                  WHERE status='sending' AND claimed_at<now()-interval '2 minutes'""")
                 row=await c.fetchrow("""SELECT id,message,attempts FROM telegram_outbox
-                  WHERE (status IN ('pending','retry') AND next_attempt_at<=now())
-                     OR (status='sending' AND claimed_at<now()-interval '2 minutes')
+                  WHERE status IN ('pending','retry') AND next_attempt_at<=now()
                   ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1""")
                 if not row: return None
-                await c.execute("UPDATE telegram_outbox SET status='sending',claimed_at=now() WHERE id=$1",row["id"])
+                await c.execute("UPDATE telegram_outbox SET status='sending',claimed_at=now(),last_attempt_at=now() WHERE id=$1",row["id"])
                 return dict(row)
     async def finish_outbox(self,item,success,error=None):
         if not self.pool: return
         attempts=item["attempts"]+1
         if success:
-            await self.pool.execute("UPDATE telegram_outbox SET status='sent',attempts=$2,sent_at=now(),last_error=NULL WHERE id=$1",
-                                    item["id"],attempts)
+            await self.pool.execute("""UPDATE telegram_outbox SET status='sent',attempts=$2,
+              sent_at=now(),last_attempt_at=now(),last_error=NULL WHERE id=$1""",item["id"],attempts)
+            await self.record_health("telegram","DELIVERED",f"Outbox item {item['id']} delivered")
+        elif attempts >= 10:
+            await self.pool.execute("""UPDATE telegram_outbox SET status='failed',attempts=$2,
+              failed_at=now(),last_attempt_at=now(),last_error=$3 WHERE id=$1""",
+              item["id"],attempts,str(error)[:1000])
+            await self.record_health("telegram","DELIVERY_FAILED",str(error),"ERROR",
+                                     payload={"outbox_id":item["id"],"attempts":attempts})
         else:
             delay=min(300,2**min(attempts,8))
             await self.pool.execute("""UPDATE telegram_outbox SET status='retry',attempts=$2,
-              next_attempt_at=now()+($3 * interval '1 second'),last_error=$4 WHERE id=$1""",
-              item["id"],attempts,delay,str(error)[:1000])
+              last_attempt_at=now(),next_attempt_at=now()+($3 * interval '1 second'),
+              last_error=$4 WHERE id=$1""",item["id"],attempts,delay,str(error)[:1000])
 
     async def save_evaluation(self, symbol, candle_ts, accepted=False, direction=None,
                               quality_score=None, rejection_reason=None, metrics=None):
@@ -211,6 +223,14 @@ class Store:
            stop_exits=EXCLUDED.stop_exits,target_exits=EXCLUDED.target_exits,
            momentum_exits=EXCLUDED.momentum_exits,report_payload=EXCLUDED.report_payload,
            calculated_at=now()""",report_date)
+
+    async def daily_stats(self, limit=30):
+        if not self.pool: return []
+        rows=await self.pool.fetch("""SELECT report_date,signals_total,calls_total,puts_total,
+          evaluations_total,rejected_total,accepted_total,avg_quality_score,avg_holding_minutes,
+          closed_trades,stop_exits,target_exits,momentum_exits,calculated_at
+          FROM daily_stats ORDER BY report_date DESC LIMIT $1""",limit)
+        return [dict(row) for row in rows]
 
     async def analytics_summary(self):
         if not self.pool: return {"database_connected":False}
